@@ -257,6 +257,11 @@ How it treats your files:
   as it is, and the rest is installed.
 - An extension already at pi's or omp's path (a copy your package manager placed, say) is
   left as it is, and `uninstall` takes out only the link `install` made.
+- A dangling extension symlink is left intact: its destination alone cannot prove
+  Revive made it. `install` reports the link and its recorded destination. Check that
+  destination; if it is a stale Revive link, remove only the symlink (not its destination)
+  and run `revive.mjs install` again. This also applies to links from older Revive installs
+  whose source folder moved or disappeared.
 - Running it again changes nothing, so it is also how you bring the hooks and the shell
   block up to date after updating Revive. The **Install** button in the dialog does the
   same.
