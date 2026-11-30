@@ -329,6 +329,23 @@ else if (cmd === "get") console.log(JSON.stringify({ address: t, state: "live", 
   return { config, list, transcript };
 }
 
+test("list hides locally closed oh-my-pi sessions without hiding peer sessions", POSIX_HARNESS, () => {
+  const record = (n) => ({
+    "revive.agent": "omp",
+    "revive.session": ID,
+    "revive.ompRun": `00000000-0000-4000-8000-00000000000${n}`,
+  });
+  const { dir, state } = setup({ argv: ["sh"], labels: record(1) });
+  state({ extra: { t2: { labels: record(2) }, "peer/t1": { labels: record(3) } } });
+  const markers = join(dir, "herdr-revive", "omp-runs");
+  mkdirSync(markers, { recursive: true });
+  writeFileSync(join(markers, record(2)["revive.ompRun"]), "");
+  const { entries } = JSON.parse(execFileSync("node", [ENGINE, "list"], {
+    env: { ...base, REVIVE_HC: join(dir, "hc"), XDG_STATE_HOME: dir },
+  }));
+  assert.deepEqual(entries.map((e) => e.address).sort(), ["peer/t1", "t2"]);
+});
+
 test("the focused session can be forked only once it has a transcript", POSIX_HARNESS, () => {
   const { config, list, transcript } = listSetup({ ...remembered, "revive.cwd": "/w" });
   // The agent's own sessions/<pid>.json proves the engine looks in its folder.

@@ -337,6 +337,25 @@ function fakeHc(dir, json) {
   return hc;
 }
 
+for (const shell of WINDOWS ? POWERSHELLS : ["pwsh"].filter(has)) {
+  test(`${shell}: manual oh-my-pi Resume gives the agent the old run and restores the shell's environment`, () => {
+    const rec = { agent: "omp", session: ID, ompRun: "00000000-0000-4000-8000-000000000001",
+      flags: ["--model", "it's $HOME", "--auto-approve"] };
+    const agent = `function omp {
+      @{ args = @($args); context = $env:REVIVE_RESUME } | ConvertTo-Json -Compress
+      throw 'agent quit'
+    }`;
+    const r = ps(shell, `${agent}\ntry { ${resumeLine(rec, { dialect: "pwsh" })} } catch {}\n$env:REVIVE_RESUME`,
+      { REVIVE_RESUME: "previous" });
+    const [output, restored] = r.out.trim().split(/\r?\n/);
+    const { args, context } = JSON.parse(output);
+    const { flags, ...identity } = rec;
+    assert.deepEqual(args, [...flags, "--resume", ID]);
+    assert.deepEqual(JSON.parse(context), identity);
+    assert.equal(restored, "previous");
+  });
+}
+
 for (const shell of POWERSHELLS) {
   test(`${shell}: every word psJoin writes reaches a native program whole`, () => {
     const dir = temp("argv");

@@ -9,6 +9,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { agentKey, carriedFlags, command, hookPayload, isOneShot, readRecord, canFork, needsOf, shouldResume } from "../mods/revive/lib/core.js";
+import { armOmpRun, ompRunArmed } from "../mods/revive/lib/omp-run.js";
 import { vetRecord } from "../mods/revive/revive.mjs";
 import { POSIX_HARNESS } from "./helpers/platform.js";
 
@@ -121,10 +122,10 @@ test("omp ended by a signal keeps its session", async (t) => {
     await done;
     const [[args]] = omp.log();
     assert.equal(existsSync(omp.marker(args)), true, signal);
-    const resumed = await load(t);
     const oldResume = process.env.REVIVE_RESUME;
     process.env.REVIVE_RESUME = JSON.stringify({ agent: "omp", session: ID, ompRun: args.at(-1) });
     try {
+      const resumed = await load(t);
       resumed.handlers.session_start({}, ctx());
       await resumed.handlers.session_shutdown({}, ctx());
       assert.equal(existsSync(omp.marker(args)), false, "exiting the recovered agent must also close the previous record");
@@ -132,6 +133,36 @@ test("omp ended by a signal keeps its session", async (t) => {
     } finally {
       if (oldResume === undefined) delete process.env.REVIVE_RESUME; else process.env.REVIVE_RESUME = oldResume;
     }
+  }
+});
+
+test("manual Resume owns the old run, not an unrelated or nested session", async (t) => {
+  isolateState(t);
+  const run = armOmpRun();
+  const resume = JSON.stringify({ agent: "omp", session: ID, ompRun: run });
+  const saved = process.env.REVIVE_RESUME;
+  try {
+    process.env.REVIVE_RESUME = resume;
+    const unrelated = await load(t);
+    if (!unrelated) return;
+    const other = "0190f3a2-0000-7b5e-9d2a-3e6f1c8b4a18";
+    unrelated.handlers.session_start({}, ctx("tui", FILE.replace(ID, other), other));
+    await unrelated.handlers.session_shutdown();
+    assert.ok(ompRunArmed(run), "a wrapper's other session cannot close the requested run");
+    await unrelated.starts(1);
+
+    process.env.REVIVE_RESUME = resume;
+    const parent = await load(t);
+    parent.handlers.session_start({}, ctx());
+    const nested = await load(t);
+    nested.handlers.session_start({}, ctx());
+    await nested.handlers.session_shutdown();
+    assert.ok(ompRunArmed(run), "a nested process reopening the same session cannot close the parent run");
+    await parent.handlers.session_shutdown();
+    assert.equal(ompRunArmed(run), false, "only the resumed process closes the old run");
+    await Promise.all([parent.starts(1), nested.starts(1)]);
+  } finally {
+    if (saved === undefined) delete process.env.REVIVE_RESUME; else process.env.REVIVE_RESUME = saved;
   }
 });
 

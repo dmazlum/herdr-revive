@@ -514,9 +514,9 @@ function primeOwners(terminals) {
   winOwners(terminals.map((t) => readRecord(t.labels)?.cwd).filter(Boolean).map(real).filter(Boolean));
 }
 
-const loadRecord = (labels) => {
+const loadRecord = (labels, local = true) => {
   const rec = readRecord(labels);
-  if (rec?.agent === "omp" && rec.ompRun && !ompRunArmed(rec.ompRun)) return null;
+  if (local && rec?.agent === "omp" && rec.ompRun && !ompRunArmed(rec.ompRun)) return null;
   return vetRecord(rec);
 };
 
@@ -646,7 +646,7 @@ function runningSession(t, agent, fgSince) {
 const foregroundGone = (t, procs) => IS_WIN && Boolean(t.foreground?.pid) && t.foreground.pid !== t.pid && !procs.has(t.foreground.pid);
 
 function describe(t, since, focus, fgSince = null, procs = null) {
-  const rec = loadRecord(t.labels);
+  const rec = loadRecord(t.labels, !t.address.includes("/"));
   const live = procs && foregroundGone(t, procs) ? null : liveAgent(t);
   const entry = {
     address: t.address,

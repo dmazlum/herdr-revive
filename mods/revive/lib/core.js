@@ -1074,20 +1074,26 @@ export function shouldResume(rec, { pid, since = null, shellPid, env = {} }) {
 }
 
 /**
- * `cd -- <folder> && <agent> … --resume <id>`, one line, or "". In PowerShell
- * (`dialect: "pwsh"`): `Set-Location -LiteralPath <folder>; & <agent> …`. A
- * PowerShell line carries no REVIVE_RESUME: it has no `VAR=x cmd` form, so
- * resumeScriptPwsh sets and unsets it around the agent instead.
+ * One shell line that resumes a session, or "". Automatic POSIX resume
+ * carries the original flags in the context; automatic PowerShell resume
+ * sets it in resumeScriptPwsh instead.
  */
 export function resumeLine(rec, { unattended = false, dialect = "posix" } = {}) {
   const argv = command(rec, "resume", { unattended });
   if (!argv) return "";
-  if (dialectOf(dialect) === "pwsh") return `${rec.cwd ? `Set-Location -LiteralPath ${psQuote(rec.cwd)}; ` : ""}${psJoin(argv)}`;
-  // Only this agent process inherits the original flags, so its SessionStart
-  // (and compaction hooks) won't erase the flags omitted from its argv. A
-  // later manual launch has its own environment and records its own flags.
-  const context = unattended ? `REVIVE_RESUME=${shQuote(resumeContext(rec))} ` : "";
-  return `${rec.cwd ? `cd -- ${shQuote(rec.cwd)} && ` : ""}${context}${shJoin(argv)}`;
+  // A manual oh-my-pi resume must be able to close the existing record even
+  // if it exits before its SessionStart can write the terminal label.
+  const manualContext = !unattended && rec.agent === "omp" && rec.ompRun
+    ? JSON.stringify({ agent: rec.agent, session: rec.session, ompRun: rec.ompRun })
+    : "";
+  if (dialectOf(dialect) === "pwsh") {
+    const cd = rec.cwd ? `Set-Location -LiteralPath ${psQuote(rec.cwd)}; ` : "";
+    const line = psJoin(argv);
+    if (!manualContext) return cd + line;
+    return `& { ${cd}$previous = $env:REVIVE_RESUME; try { $env:REVIVE_RESUME = ${psString(manualContext)}; ${line} } finally { $env:REVIVE_RESUME = $previous } }`;
+  }
+  const context = unattended ? resumeContext(rec) : manualContext;
+  return `${rec.cwd ? `cd -- ${shQuote(rec.cwd)} && ` : ""}${context ? `REVIVE_RESUME=${shQuote(context)} ` : ""}${shJoin(argv)}`;
 }
 
 function resumeContext(rec) {

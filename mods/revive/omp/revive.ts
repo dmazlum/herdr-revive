@@ -20,6 +20,15 @@ type Extension = {
 
 export default async function (pi: Extension) {
   if (!process.env.HC_TERMINAL_ID) return;
+  let resumed: { session: string; ompRun: string } | null = null;
+  try {
+    const context = JSON.parse(process.env.REVIVE_RESUME ?? "null");
+    if (context?.agent === "omp" && typeof context.ompRun === "string") {
+      resumed = context;
+      // The manual context is for this launch, not its child processes.
+      if (!Array.isArray(context.flags)) delete process.env.REVIVE_RESUME;
+    }
+  } catch { /* ignore malformed resume context */ }
   const { revive } = await import(new URL("extension.js", LIB).href);
   const { armOmpRun, disarmOmpRun, ompRunArmed } = await import(new URL("omp-run.js", LIB).href);
   let close: (() => Promise<void>) | undefined;
@@ -28,9 +37,7 @@ export default async function (pi: Extension) {
   function start(ctx: Context, source: string) {
     if (ctx.mode !== "tui" || !ctx.sessionManager.getSessionFile()) return;
     if (!record) {
-      let resumed = null;
-      try { resumed = JSON.parse(process.env.REVIVE_RESUME ?? "null"); } catch { /* manual launch */ }
-      const inherited = resumed?.agent === "omp" && typeof resumed.ompRun === "string" ? resumed.ompRun : null;
+      const inherited = resumed?.session === ctx.sessionManager.getSessionId() ? resumed.ompRun : null;
       if (inherited && !ompRunArmed(inherited)) return;
       const run = inherited || armOmpRun();
       const engine = revive({ agent: "omp", args: ["--agent", "omp", "--omp-run", run] });
