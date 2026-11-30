@@ -1,47 +1,50 @@
-// herdr-revive: omp extension. oh-my-pi (omp) has no hooks file, so this runs
-// Revive's engine the way Claude Code's SessionStart and SessionEnd hooks do,
-// with the same payload. `revive.mjs install` links it into
-// ~/.omp/agent/extensions/. What it shares with pi's extension is in
-// ../lib/extension.js.
-//
-// It differs from pi's in two ways, both checked against omp 18.16.0:
-// - omp's `session_shutdown` carries no reason. A person's /exit, Ctrl+C or
-//   Ctrl+D reaches it without a signal; a reboot, a core restart or a closed
-//   terminal sends SIGTERM or SIGHUP first. Only the first forgets the session.
-// - /new, /resume and /fork switch sessions in the same process and report
-//   `session_switch`, which is recorded like a start.
+// herdr-revive: omp extension. Shutdown has no reason: a signal keeps the
+// run marker; a deliberate exit removes it locally.
 
 import { realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-// The helper is in the mod folder above this file; omp loads this file through a link.
-const HELPER = pathToFileURL(join(dirname(realpathSync(fileURLToPath(import.meta.url))), "..", "lib", "extension.js")).href;
+// Resolve imports from the installed mod, not from oh-my-pi's extension directory.
+const LIB = pathToFileURL(join(dirname(realpathSync(fileURLToPath(import.meta.url))), "..", "lib") + "/");
 
-export default async function (pi: any) {
+type Context = {
+  mode: string;
+  cwd: string;
+  sessionManager: { getSessionId(): string; getSessionFile(): string | null | undefined };
+};
+type Extension = {
+  on(name: "session_start" | "session_switch" | "session_shutdown",
+    handler: (event: { reason?: string }, ctx: Context) => void | Promise<void>): void;
+};
+
+export default async function (pi: Extension) {
   if (!process.env.HC_TERMINAL_ID) return;
-  const { revive } = await import(HELPER);
-  const engine = revive({ agent: "omp", args: ["--agent", "omp"] });
+  const { revive } = await import(new URL("extension.js", LIB).href);
+  const { armOmpRun, disarmOmpRun, ompRunArmed } = await import(new URL("omp-run.js", LIB).href);
+  let close: (() => Promise<void>) | undefined;
+  let record: ((ctx: Context, source: string) => void) | undefined;
 
-  // Only the interactive omp in a terminal: -p, --mode json/rpc and subagents answer and quit.
-  pi.on("session_start", (_event: any, ctx: any) => {
-    if (ctx.mode !== "tui") return;
-    engine.listen();
-    // Not awaited: omp starts while the engine records it.
-    void engine.send(ctx, { hook_event_name: "SessionStart", source: "startup" });
-  });
+  function start(ctx: Context, source: string) {
+    if (ctx.mode !== "tui" || !ctx.sessionManager.getSessionFile()) return;
+    if (!record) {
+      let resumed = null;
+      try { resumed = JSON.parse(process.env.REVIVE_RESUME ?? "null"); } catch { /* manual launch */ }
+      const inherited = resumed?.agent === "omp" && typeof resumed.ompRun === "string" ? resumed.ompRun : null;
+      if (inherited && !ompRunArmed(inherited)) return;
+      const run = inherited || armOmpRun();
+      const engine = revive({ agent: "omp", args: ["--agent", "omp", "--omp-run", run] });
+      engine.listen();
+      close = async () => {
+        if (await engine.ended()) return engine.queue;
+        disarmOmpRun(run);
+      };
+      record = (ctx, source) => { void engine.send(ctx, { hook_event_name: "SessionStart", source }); };
+    }
+    record(ctx, source);
+  }
 
-  pi.on("session_switch", (event: any, ctx: any) => {
-    if (ctx.mode !== "tui") return;
-    void engine.send(ctx, { hook_event_name: "SessionStart", source: event?.reason ?? "switch" });
-  });
-
-  pi.on("session_shutdown", async (_event: any, ctx: any) => {
-    if (ctx.mode !== "tui") return;
-    // A signal handler registered after omp's own runs after it: let it run first.
-    // A reboot, a core restart or a kill (Claude Code's reason "other") keeps the record.
-    if (await engine.ended()) return engine.queue;
-    // /exit, Ctrl+C twice, Ctrl+D: the person ended it.
-    return engine.send(ctx, { hook_event_name: "SessionEnd", reason: "prompt_input_exit" });
-  });
+  pi.on("session_start", (_event, ctx) => start(ctx, "startup"));
+  pi.on("session_switch", (event, ctx) => start(ctx, event?.reason ?? "switch"));
+  pi.on("session_shutdown", () => close?.());
 }

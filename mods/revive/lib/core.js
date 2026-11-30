@@ -9,7 +9,7 @@
 
 export const PREFIX = "revive.";
 // `ended` is no longer written; it stays here so clearing removes it from older records.
-export const KEYS = ["agent", "session", "cwd", "flags", "env", "needs", "transcript", "shell", "since", "at", "ended", "resumed", "failed", "auto", "restore"];
+export const KEYS = ["agent", "session", "cwd", "flags", "env", "needs", "transcript", "shell", "since", "at", "ended", "resumed", "failed", "auto", "restore", "ompRun"];
 
 /**
  * How an agent's SessionEnd reason is taken: "ignore" (the same process starts
@@ -982,6 +982,7 @@ export function readRecord(labels) {
       for (const n of names) if (known.has(n)) needs.add(n);
     } catch { /* a hand-edited label: nothing */ }
   }
+  const ompRun = get("ompRun");
   return {
     agent: get("agent") || null,
     session,
@@ -989,6 +990,7 @@ export function readRecord(labels) {
     flags,
     needs: [...needs],
     transcript: get("transcript") || null,
+    ...(ompRun ? { ompRun } : {}),
     shell: num(get("shell")),
     since: get("since") || null,
     at: num(get("at")),
@@ -1084,8 +1086,12 @@ export function resumeLine(rec, { unattended = false, dialect = "posix" } = {}) 
   // Only this agent process inherits the original flags, so its SessionStart
   // (and compaction hooks) won't erase the flags omitted from its argv. A
   // later manual launch has its own environment and records its own flags.
-  const context = unattended ? `REVIVE_RESUME=${shQuote(JSON.stringify({ agent: rec.agent, session: rec.session, flags: safeFlags(rec.agent, rec.flags ?? []) }))} ` : "";
+  const context = unattended ? `REVIVE_RESUME=${shQuote(resumeContext(rec))} ` : "";
   return `${rec.cwd ? `cd -- ${shQuote(rec.cwd)} && ` : ""}${context}${shJoin(argv)}`;
+}
+
+function resumeContext(rec) {
+  return JSON.stringify({ agent: rec.agent, session: rec.session, flags: safeFlags(rec.agent, rec.flags ?? []), ompRun: rec.ompRun || undefined });
 }
 
 /**
@@ -1197,7 +1203,7 @@ export function resumeScriptPwsh(rec, engine) {
   if (dropped.length) {
     notes.push(psLine([["caution", `  without ${dropped.join(", ")} (only a resume from the Revive dialog keeps ${dropped.length > 1 ? "them" : "it"})`]]));
   }
-  const context = JSON.stringify({ agent: rec.agent, session: rec.session, flags: safeFlags(rec.agent, rec.flags ?? []) });
+  const context = resumeContext(rec);
   return [
     "& {",
     ...PS_UTF8_ON,

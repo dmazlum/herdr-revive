@@ -39,6 +39,7 @@ import {
 } from "./lib/core.js";
 import { agentDirs, claudeProject, claudeStartFolder, findSession } from "./lib/sessions.js";
 import { VERSION } from "./lib/update.js";
+import { ompRunArmed } from "./lib/omp-run.js";
 
 const run = promisify(execFile);
 
@@ -263,6 +264,9 @@ async function hook(args = []) {
     // quits, and its SessionEnd ("other") would leave its session on record in
     // place of the interactive one. Neither is worth bringing back.
     if (isOneShot(key, argv)) return skip("a one-shot run");
+    const runArg = args.indexOf("--omp-run");
+    const ompRun = key === "omp" && runArg !== -1 ? args[runArg + 1] : null;
+    if (ompRun && !ompRunArmed(ompRun)) return skip("the oh-my-pi run has ended");
     const same = rec?.session === session;
     let flags = carriedFlags(key, argv);
     try {
@@ -281,6 +285,7 @@ async function hook(args = []) {
       needs: needs.length ? JSON.stringify(needs) : null,
       // pi and omp keep sessions where their flags, environment or settings say: the file named is the one to check.
       transcript: EXTENSION_AGENTS.includes(key) && payload.transcript && isAbsolute(String(payload.transcript)) ? payload.transcript : null,
+      ompRun,
       shell: terminal.pid ?? "",
       since: table.get(terminal.pid)?.since ?? null,
       at: same ? rec.at ?? Date.now() : Date.now(),
@@ -509,7 +514,11 @@ function primeOwners(terminals) {
   winOwners(terminals.map((t) => readRecord(t.labels)?.cwd).filter(Boolean).map(real).filter(Boolean));
 }
 
-const loadRecord = (labels) => vetRecord(readRecord(labels));
+const loadRecord = (labels) => {
+  const rec = readRecord(labels);
+  if (rec?.agent === "omp" && rec.ompRun && !ompRunArmed(rec.ompRun)) return null;
+  return vetRecord(rec);
+};
 
 // ── the shell ───────────────────────────────────────────────────────────────
 
@@ -545,6 +554,7 @@ async function check(args) {
   const terminal = await getTerminal(t);
   const rec = loadRecord(terminal.labels);
   const debug = (why) => { if (process.env.REVIVE_DEBUG) process.stderr.write(`revive: ${why}\n`); };
+  if (rec?.agent === "omp" && !rec.ompRun) return debug("oh-my-pi session has no run marker; resume it by hand");
   // The terminal's own shell is the common case and needs no ps. A shell a
   // wrapper runs as its child is the terminal's too (ownShell).
   const pid = terminal.pid ?? null;

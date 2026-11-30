@@ -5,6 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, copyFileSync, writeFileSync, readFileSync, existsSync, chmodSync, realpathSync, symlinkSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { setTimeout as delay } from "node:timers/promises";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { agentKey, carriedFlags, command, hookPayload, isOneShot, readRecord, canFork, needsOf, shouldResume } from "../mods/revive/lib/core.js";
@@ -15,12 +16,21 @@ const ID = "0190f3a2-7c41-7b5e-9d2a-3e6f1c8b4a17";
 const FILE = `/h/.omp/agent/sessions/-w/2026-01-01T00-00-00-000Z_${ID}.jsonl`;
 let copies = 0;
 
-/** The extension and its helper in a mod folder of its own, loaded into a fake omp. */
+function isolateState(t) {
+  const saved = process.env.XDG_STATE_HOME;
+  process.env.XDG_STATE_HOME = mkdtempSync(join(tmpdir(), "revive-omp-state-"));
+  t.after(() => {
+    if (saved === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = saved;
+  });
+}
+
 async function load(t, env = { HC_TERMINAL_ID: "t1" }) {
+  if (!process.features.typescript) { t.skip("Node cannot strip TypeScript"); return null; }
   const mod = mkdtempSync(join(tmpdir(), "revive-omp-"));
   mkdirSync(join(mod, "omp"));
   mkdirSync(join(mod, "lib"));
   copyFileSync("mods/revive/lib/extension.js", join(mod, "lib", "extension.js"));
+  copyFileSync("mods/revive/lib/omp-run.js", join(mod, "lib", "omp-run.js"));
   writeFileSync(join(mod, "package.json"), '{ "type": "module" }\n');
   writeFileSync(join(mod, "revive.mjs"), `import fs from "node:fs";
 let text = ""; for await (const c of process.stdin) text += c;
@@ -34,14 +44,16 @@ fs.appendFileSync(${JSON.stringify(join(mod, "log"))}, JSON.stringify([process.a
   try {
     const ext = (await import(pathToFileURL(file))).default;
     await ext({ on: (name, fn) => { handlers[name] = fn; } });
-  } catch (err) {
-    t.skip(`this Node can't load TypeScript: ${err.message}`);
-    return null;
   } finally {
     if (saved === undefined) delete process.env.HC_TERMINAL_ID; else process.env.HC_TERMINAL_ID = saved;
   }
   const log = () => (existsSync(join(mod, "log")) ? readFileSync(join(mod, "log"), "utf8").trim().split("\n").map((l) => JSON.parse(l)) : []);
-  return { handlers, log };
+  const starts = async (count) => {
+    for (let i = 0; log().length < count && i < 100; i++) await delay(20);
+    return log();
+  };
+  const marker = (args) => join(process.env.XDG_STATE_HOME, "herdr-revive", "omp-runs", args.at(-1));
+  return { handlers, starts, marker, log };
 }
 
 const ctx = (mode = "tui", file = FILE, id = ID) => ({
@@ -83,23 +95,22 @@ test("omp's payload is recognized by its transcript path", () => {
   assert.equal(readRecord({ "revive.agent": "omp", "revive.session": ID, "revive.flags": '["--model","m","--hook","/h.ts"]' }).flags.join(" "), "--model m");
 });
 
-test("omp's session start and /exit reach the engine as Claude-shaped hooks", async (t) => {
+test("omp's /exit closes the run even if its start hook is still queued", async (t) => {
+  isolateState(t);
   const omp = await load(t);
   if (!omp) return;
   omp.handlers.session_start({ type: "session_start" }, ctx());
   await omp.handlers.session_shutdown({ type: "session_shutdown" }, ctx());
-  const [[args, start], [, end]] = omp.log();
-  assert.deepEqual(args, ["hook", "--agent", "omp"]);
-  assert.equal(start.hook_event_name, "SessionStart");
+  const [[args, start]] = await omp.starts(1);
+  assert.equal(existsSync(omp.marker(args)), false);
   assert.equal(start.session_id, ID);
   assert.equal(start.transcript_path, FILE);
   assert.equal(start.argv[0], "omp");
-  const { source, ...rest } = start;
-  assert.equal(source, "startup");
-  assert.deepEqual(end, { ...rest, hook_event_name: "SessionEnd", reason: "prompt_input_exit" });
+  assert.equal(start.source, "startup");
 });
 
 test("omp ended by a signal keeps its session", async (t) => {
+  isolateState(t);
   for (const signal of ["SIGTERM", "SIGHUP"]) {
     const omp = await load(t);
     if (!omp) return;
@@ -108,19 +119,32 @@ test("omp ended by a signal keeps its session", async (t) => {
     const done = omp.handlers.session_shutdown({}, ctx());
     process.emit(signal, signal);
     await done;
-    assert.deepEqual(omp.log().map(([, p]) => p.hook_event_name), ["SessionStart"], signal);
+    const [[args]] = omp.log();
+    assert.equal(existsSync(omp.marker(args)), true, signal);
+    const resumed = await load(t);
+    const oldResume = process.env.REVIVE_RESUME;
+    process.env.REVIVE_RESUME = JSON.stringify({ agent: "omp", session: ID, ompRun: args.at(-1) });
+    try {
+      resumed.handlers.session_start({}, ctx());
+      await resumed.handlers.session_shutdown({}, ctx());
+      assert.equal(existsSync(omp.marker(args)), false, "exiting the recovered agent must also close the previous record");
+      await resumed.starts(1);
+    } finally {
+      if (oldResume === undefined) delete process.env.REVIVE_RESUME; else process.env.REVIVE_RESUME = oldResume;
+    }
   }
 });
 
 test("a session switched inside omp is recorded like a start", async (t) => {
+  isolateState(t);
   const omp = await load(t);
   if (!omp) return;
   const other = "0190f3a2-0000-7b5e-9d2a-3e6f1c8b4a18";
   omp.handlers.session_start({}, ctx());
   omp.handlers.session_switch({ reason: "new", previousSessionFile: FILE }, ctx("tui", FILE.replace(ID, other), other));
   await omp.handlers.session_shutdown({}, ctx("tui", FILE.replace(ID, other), other));
-  const events = omp.log().map(([, p]) => [p.hook_event_name, p.session_id, p.source ?? p.reason]);
-  assert.deepEqual(events, [["SessionStart", ID, "startup"], ["SessionStart", other, "new"], ["SessionEnd", other, "prompt_input_exit"]]);
+  const events = (await omp.starts(2)).map(([, p]) => [p.session_id, p.source]);
+  assert.deepEqual(events, [[ID, "startup"], [other, "new"]]);
 });
 
 test("omp outside a herdr terminal, in print or rpc mode, or without a session file sends nothing", async (t) => {
