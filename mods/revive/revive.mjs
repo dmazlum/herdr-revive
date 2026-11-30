@@ -38,6 +38,7 @@ import {
   isPowerShell, resumeScriptPwsh, notResumingLine, parseWinProcesses, psQuote, canRestore,
 } from "./lib/core.js";
 import { agentDirs, claudeProject, claudeStartFolder, findSession } from "./lib/sessions.js";
+import { defaultSocket, exitRecorded } from "./lib/extension.js";
 import { VERSION } from "./lib/update.js";
 
 const run = promisify(execFile);
@@ -93,8 +94,7 @@ async function hc(args, env = process.env, { timeout = 10_000 } = {}) {
  * The socket an `hc` with no HC_TERMINAL_SOCKET talks to: the default core's,
  * under XDG_STATE_HOME (or ~/.local/state). REVIVE_HC_SOCKET: another, for tests.
  */
-export const defaultSocket = (env = process.env, home = homedir()) =>
-  env.REVIVE_HC_SOCKET || join(env.XDG_STATE_HOME || join(home, ".local", "state"), "herdr-core", "default", "default.sock");
+export { defaultSocket };
 
 /**
  * Whether herdr-core answers on the terminal's socket. An `hc` older than
@@ -516,7 +516,10 @@ function primeOwners(terminals) {
   winOwners(terminals.map((t) => readRecord(t.labels)?.cwd).filter(Boolean).map(real).filter(Boolean));
 }
 
-const loadRecord = (labels) => vetRecord(readRecord(labels));
+const loadRecord = (labels, terminal) => {
+  const rec = readRecord(labels);
+  return exitRecorded(rec, terminal) ? null : vetRecord(rec);
+};
 
 // ── the shell ───────────────────────────────────────────────────────────────
 
@@ -550,7 +553,7 @@ async function check(args) {
   // Which shell reads what this prints: POSIX sh (zsh, bash) or PowerShell's block.
   const dialect = args.includes("--dialect") && args[args.indexOf("--dialect") + 1] === "pwsh" ? "pwsh" : "posix";
   const terminal = await getTerminal(t);
-  const rec = loadRecord(terminal.labels);
+  const rec = loadRecord(terminal.labels, terminal.address || t);
   const debug = (why) => { if (process.env.REVIVE_DEBUG) process.stderr.write(`revive: ${why}\n`); };
   // The terminal's own shell is the common case and needs no ps. A shell a
   // wrapper runs as its child is the terminal's too (ownShell).
@@ -643,7 +646,7 @@ function runningSession(t, agent, fgSince) {
 const foregroundGone = (t, procs) => IS_WIN && Boolean(t.foreground?.pid) && t.foreground.pid !== t.pid && !procs.has(t.foreground.pid);
 
 function describe(t, since, focus, fgSince = null, procs = null) {
-  const rec = loadRecord(t.labels);
+  const rec = loadRecord(t.labels, t.address);
   const live = procs && foregroundGone(t, procs) ? null : liveAgent(t);
   const entry = {
     address: t.address,
@@ -703,7 +706,7 @@ async function list(args) {
 async function resume(args) {
   const t = args[0];
   const terminal = await getTerminal(t);
-  const rec = loadRecord(terminal.labels);
+  const rec = loadRecord(terminal.labels, terminal.address || t);
   if (!rec) throw new Error(`${t} has no remembered session.`);
   // Herdr can show a killed agent as the foreground for a moment on Windows.
   const fgGone = IS_WIN && terminal.foreground?.pid ? foregroundGone(terminal, await processes([terminal.foreground.pid])) : false;
@@ -754,7 +757,8 @@ async function restore(args) {
   const [t, value] = args;
   if (!t || !["on", "off"].includes(value)) throw new Error("usage: revive.mjs restore T on|off");
   if (value === "on") {
-    const rec = loadRecord((await getTerminal(t)).labels);
+    const terminal = await getTerminal(t);
+    const rec = loadRecord(terminal.labels, terminal.address || t);
     if (rec && !canRestore(rec.agent)) throw new Error(`${AGENTS[rec.agent]?.name ?? rec.agent} can't go on with an interrupted turn; only omp can.`);
   }
   await label(t, labelArgs({ restore: value === "on" ? "on" : null }));

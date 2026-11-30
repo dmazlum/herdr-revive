@@ -429,6 +429,10 @@ flags, `--session`/`--fork` or how it ends on a signal.
 
 - omp's `session_shutdown` carries no reason. The extension tells a reboot, core restart
   or `kill` (SIGTERM, SIGHUP: kept) from `/exit`, Ctrl+C or Ctrl+D (forgotten).
+- An intentional exit is recorded locally before clearing the terminal's labels, so a
+  slow shutdown hook cannot bring the session back after a restart. Manually starting
+  or resuming that session in omp makes it eligible for recovery again. After updating
+  Revive, restart omp to load the updated extension.
 - `/new`, `/resume` and `/fork` inside omp report `session_switch`; the new session is
   recorded in place of the old one.
 - omp also reads `PI_CODING_AGENT_DIR`. Revive assumes that variable belongs to pi and
