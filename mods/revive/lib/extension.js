@@ -112,19 +112,15 @@ export function revive({ agent, args = [] }) {
     /**
      * omp allows only two seconds for shutdown handlers. Save /exit before
      * waiting on the hook queue or hc; even if the process exits or core stops
-     * during cleanup, the next shell won't revive this session. Give normal
-     * label cleanup 500ms. If the local write fails, keep awaiting the hook.
+     * during cleanup, the next shell won't revive this session. The local
+     * record replaces label cleanup: a late clear could erase a new session
+     * started in this terminal meanwhile. If saving fails, await the old hook.
      */
     forget(ctx) {
       const payload = payloadOf(ctx, { hook_event_name: "SessionEnd", reason: "prompt_input_exit" });
       if (!payload) return queue;
-      const saved = recordExit(recordOf(payload), terminal, socket);
-      const sent = enqueue(payload);
-      if (!saved) return sent;
-      return new Promise((resolve) => {
-        const timer = setTimeout(resolve, 500);
-        sent.then(() => { clearTimeout(timer); resolve(); });
-      });
+      if (recordExit(recordOf(payload), terminal, socket)) return Promise.resolve();
+      return enqueue(payload);
     },
 
     /** Starts noticing SIGTERM and SIGHUP; once, however often a session starts. */

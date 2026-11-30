@@ -20,7 +20,7 @@ async function setup(t, { delayStart = 0, delayEnd = 0, writable = true } = {}) 
   writeFileSync(join(dir, "revive.mjs"), `import { appendFileSync } from "node:fs";
 let text = ""; for await (const c of process.stdin) text += c;
 const p = JSON.parse(text);
-if (p.hook_event_name === "SessionEnd") appendFileSync(${JSON.stringify(join(dir, "end-pid"))}, String(process.pid));
+appendFileSync(${JSON.stringify(join(dir, "hook-pid"))}, String(process.pid));
 await new Promise(r => setTimeout(r, p.hook_event_name === "SessionStart" ? ${delayStart} : ${delayEnd}));
 appendFileSync(${JSON.stringify(join(dir, "events"))}, JSON.stringify(p) + "\\n");
 `);
@@ -46,22 +46,24 @@ appendFileSync(${JSON.stringify(join(dir, "events"))}, JSON.stringify(p) + "\\n"
 }
 
 for (const phase of ["start", "end"]) {
-  test(`omp /exit survives a four-second ${phase} hook and returns within its shutdown budget`, async (t) => {
+  const name = phase === "start" ? "omp /exit remains durable while a four-second start hook is pending"
+    : "omp /exit bypasses label cleanup that would take four seconds";
+  test(name, async (t) => {
     const f = await setup(t, { delayStart: phase === "start" ? 4000 : 0, delayEnd: phase === "end" ? 4000 : 0 });
     const start = f.engine.send(f.ctx, { hook_event_name: "SessionStart" });
     if (phase === "end") await start;
     const before = Date.now();
     await f.engine.forget(f.ctx);
     assert.ok(Date.now() - before < 2000, "shutdown must finish before omp's two-second timeout");
-    assert.equal(f.closed(), true, "exit is durable while hc cleanup is still pending");
+    assert.equal(f.closed(), true, "exit is durable without awaiting hc");
     assert.equal(f.closed(f.rec, "t1", defaultSocket()), true, "the dialog's implicit default core matches its explicit socket");
     assert.equal(f.events().some(p => p.hook_event_name === "SessionEnd"), false);
     assert.equal(f.closed({ ...f.rec, session: "other" }), false);
     assert.equal(f.closed(f.rec, "t2"), false, "another terminal's copy stays resumable");
     assert.equal(f.closed(f.rec, "t1", "another-core.sock"), false, "another core stays independent");
     await f.engine.queue;
-    assert.deepEqual(f.events().map(p => p.hook_event_name), ["SessionStart", "SessionEnd"]);
-    assert.equal(f.closed(), true, "the record is retained after label cleanup");
+    assert.deepEqual(f.events().map(p => p.hook_event_name), ["SessionStart"], "no delayed clear can erase a newer session");
+    assert.equal(f.closed(), true, "the record remains authoritative over stale labels");
   });
 }
 
@@ -96,7 +98,7 @@ test("an unavailable exit-record directory falls back to awaiting label cleanup"
 });
 
 test("a restarted shell, the dialog and manual Resume ignore stale omp labels after /exit", POSIX_HARNESS, async (t) => {
-  const f = await setup(t, { delayEnd: 4000 });
+  const f = await setup(t, { delayStart: 4000 });
   // The extension's host really exits, then its pending cleanup is killed:
   // no delayed hook can rescue this test by eventually clearing the labels.
   const host = join(f.dir, "host.mjs");
@@ -105,12 +107,14 @@ process.env.HC_TERMINAL_ID = "t1"; delete process.env.HC_TERMINAL_SOCKET;
 const { revive } = await import("./lib/extension.js");
 const engine = revive({ agent: "omp" });
 const ctx = { cwd: ${JSON.stringify(f.dir)}, sessionManager: { getSessionId: () => ${JSON.stringify(ID)}, getSessionFile: () => ${JSON.stringify(f.rec.transcript)} } };
-await engine.send(ctx, { hook_event_name: "SessionStart" });
+engine.send(ctx, { hook_event_name: "SessionStart" });
+const { existsSync } = await import("node:fs");
+while (!existsSync(${JSON.stringify(join(f.dir, "hook-pid"))})) await new Promise(r => setTimeout(r, 10));
 await engine.forget(ctx);
 process.exit(0);
 `);
   execFileSync(process.execPath, [host]);
-  process.kill(Number(readFileSync(join(f.dir, "end-pid"), "utf8")));
+  process.kill(Number(readFileSync(join(f.dir, "hook-pid"), "utf8")));
   assert.equal(f.closed(), true);
   assert.equal(f.events().some(p => p.hook_event_name === "SessionEnd"), false);
   const labels = { "revive.agent": "omp", "revive.session": ID, "revive.transcript": f.rec.transcript, "revive.cwd": f.dir, "revive.shell": "1" };
