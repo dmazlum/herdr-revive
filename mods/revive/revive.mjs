@@ -272,10 +272,17 @@ async function hook(args = []) {
     // The hook runs in the agent's environment: whether it keeps its sessions
     // somewhere else. Only the names are recorded (see `needs` in core.js).
     const needs = needsOf(key, argv, process.env);
+    // Claude Code's payload cwd is the session's current folder, which follows
+    // a `cd` into one of its additional directories; `--resume` only finds the
+    // session from the folder it started in, which its transcript keeps. A new
+    // session has no transcript yet, and there the payload's folder is its start;
+    // a known one whose transcript can't be read keeps the folder on record.
+    const started = key !== "claude" ? null
+      : claudeStartFolder({ dirs: agentDirs(process.env), session, cwd: payload.cwd || null }).cwd || (same ? rec.cwd : null);
     await label(t, labelArgs({
       agent: key,
       session,
-      cwd: payload.cwd || terminal.foreground?.cwd || terminal.cwd || "",
+      cwd: started || payload.cwd || terminal.foreground?.cwd || terminal.cwd || "",
       flags: JSON.stringify(flags),
       env: null,
       needs: needs.length ? JSON.stringify(needs) : null,

@@ -171,6 +171,29 @@ test("a session without a config folder clears an older one's", POSIX_HARNESS, (
   assert.equal(set(calls())["revive.env"], "");
 });
 
+test("a compaction after a `cd` keeps the folder Claude Code's session started in", POSIX_HARNESS, () => {
+  const config = mkdtempSync(join(tmpdir(), "revive-claude-"));
+  mkdirSync(join(config, "projects", "-w"), { recursive: true });
+  writeFileSync(join(config, "projects", "-w", `${ID}.jsonl`), `${JSON.stringify({ type: "user", cwd: "/w" })}\n${JSON.stringify({ type: "user", cwd: "/elsewhere" })}\n`);
+  const { run, calls, set } = setup({ labels: { ...remembered, "revive.cwd": "/elsewhere" } });
+  run({ ...start, cwd: "/elsewhere", source: "compact" }, { env: { CLAUDE_CONFIG_DIR: config } });
+  assert.equal(set(calls())["revive.cwd"], "/w");
+});
+
+test("a new Claude Code session, with no transcript yet, is remembered in the payload's folder", POSIX_HARNESS, () => {
+  const config = mkdtempSync(join(tmpdir(), "revive-claude-"));
+  const { run, calls, set } = setup();
+  run({ ...start, cwd: "/w/app" }, { env: { CLAUDE_CONFIG_DIR: config } });
+  assert.equal(set(calls())["revive.cwd"], "/w/app");
+});
+
+test("a Claude Code session whose transcript can't be read keeps the folder already remembered", POSIX_HARNESS, () => {
+  const config = mkdtempSync(join(tmpdir(), "revive-claude-"));
+  const { run, calls, set } = setup({ labels: { ...remembered, "revive.cwd": "/w" } });
+  run({ ...start, cwd: "/elsewhere", source: "compact" }, { env: { CLAUDE_CONFIG_DIR: config } });
+  assert.equal(set(calls())["revive.cwd"], "/w");
+});
+
 test("the command line wins over a previous agent's report", POSIX_HARNESS, () => {
   const { run, calls, set } = setup({ app: "codex" });
   run(start);
