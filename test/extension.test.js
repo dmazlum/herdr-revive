@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { POSIX_HARNESS } from "./helpers/platform.js";
+import { defaultSocket } from "../mods/revive/lib/extension.js";
 
 const ENGINE = resolve("mods/revive/revive.mjs");
 const ID = "0190f3a2-7c41-7b5e-9d2a-3e6f1c8b4a17";
@@ -53,6 +54,7 @@ for (const phase of ["start", "end"]) {
     await f.engine.forget(f.ctx);
     assert.ok(Date.now() - before < 2000, "shutdown must finish before omp's two-second timeout");
     assert.equal(f.closed(), true, "exit is durable while hc cleanup is still pending");
+    assert.equal(f.closed(f.rec, "t1", defaultSocket()), true, "the dialog's implicit default core matches its explicit socket");
     assert.equal(f.events().some(p => p.hook_event_name === "SessionEnd"), false);
     assert.equal(f.closed({ ...f.rec, session: "other" }), false);
     assert.equal(f.closed(f.rec, "t2"), false, "another terminal's copy stays resumable");

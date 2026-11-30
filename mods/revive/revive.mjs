@@ -38,7 +38,7 @@ import {
   isPowerShell, resumeScriptPwsh, notResumingLine, parseWinProcesses, psQuote, canRestore,
 } from "./lib/core.js";
 import { agentDirs, claudeProject, claudeStartFolder, findSession } from "./lib/sessions.js";
-import { exitRecorded } from "./lib/extension.js";
+import { defaultSocket, exitRecorded } from "./lib/extension.js";
 import { VERSION } from "./lib/update.js";
 
 const run = promisify(execFile);
@@ -94,8 +94,7 @@ async function hc(args, env = process.env, { timeout = 10_000 } = {}) {
  * The socket an `hc` with no HC_TERMINAL_SOCKET talks to: the default core's,
  * under XDG_STATE_HOME (or ~/.local/state). REVIVE_HC_SOCKET: another, for tests.
  */
-export const defaultSocket = (env = process.env, home = homedir()) =>
-  env.REVIVE_HC_SOCKET || join(env.XDG_STATE_HOME || join(home, ".local", "state"), "herdr-core", "default", "default.sock");
+export { defaultSocket };
 
 /**
  * Whether herdr-core answers on the terminal's socket. An `hc` older than

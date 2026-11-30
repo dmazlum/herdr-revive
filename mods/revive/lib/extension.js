@@ -11,18 +11,25 @@ import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync, renameSync, rmSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
+import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 
 // The engine is in the mod folder above this file.
 const ENGINE = join(dirname(fileURLToPath(import.meta.url)), "..", "revive.mjs");
 const SIGNALS = ["SIGTERM", "SIGHUP"];
 
+/** The core hc reaches without HC_TERMINAL_SOCKET; shared with the engine. */
+export const defaultSocket = (env = process.env, home = homedir()) =>
+  env.REVIVE_HC_SOCKET || join(env.XDG_STATE_HOME || join(home, ".local", "state"), "herdr-core", "default", "default.sock");
+
 // Beside the transcript, so the extension and a restarted shell find the same
 // record even with a custom session directory. Core sockets and terminals are
 // independent: exiting one copy must not suppress another terminal's session.
 function exitFile(rec, terminal, socket) {
   if (rec?.agent !== "omp" || !rec.session || !terminal || !rec.transcript || !isAbsolute(rec.transcript)) return null;
-  const key = createHash("sha256").update(JSON.stringify([socket, terminal])).digest("hex");
+  // The dialog may not inherit HC_TERMINAL_SOCKET; an omitted socket and an
+  // explicit default socket still name the same core.
+  const key = createHash("sha256").update(JSON.stringify([socket || defaultSocket(), terminal])).digest("hex");
   return `${rec.transcript}.revive-exit-${key}`;
 }
 
