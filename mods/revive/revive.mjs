@@ -1134,12 +1134,13 @@ function zshDir() {
  * not from USERPROFILE, so a test home can't move it.
  */
 const psProfiles = {};
-function psProfile(kind) {
+export function psProfile(kind) {
   const override = process.env[kind === "pwsh" ? "REVIVE_PWSH_PROFILE" : "REVIVE_POWERSHELL_PROFILE"];
   if (override) return override;
   if (psProfiles[kind] !== undefined) return psProfiles[kind];
   try {
-    const out = execFileSync(kind === "pwsh" ? "pwsh" : "powershell", ["-NoProfile", "-NonInteractive", "-Command", "$PROFILE.CurrentUserCurrentHost"],
+    // Windows PowerShell 5.1 otherwise prints localized paths in its OEM code page.
+    const out = execFileSync(kind === "pwsh" ? "pwsh" : "powershell", psArgs("$PROFILE.CurrentUserCurrentHost"),
       { encoding: "utf8", timeout: 15_000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] }).trim();
     psProfiles[kind] = isAbsolute(out) ? out : null;
   } catch { psProfiles[kind] = null; /* that PowerShell isn't installed */ }
