@@ -34,7 +34,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import {
   AGENTS, agentKey, carriedFlags, safeFlags, hookOwner, hookPayload, endAction, isOneShot, readRecord, labelArgs, clearArgs, resumedArgs,
-  stateOf, shouldResume, ownShell, promptShell, idleWrappedShell, resumeScript, resumeLine, shQuote, shJoin, validId, needsOf, shortId, needsHint, unresumable,
+  stateOf, shouldResume, ownShell, promptShell, coreResumeShell, idleWrappedShell, resumeScript, resumeLine, shQuote, shJoin, validId, needsOf, shortId, needsHint, unresumable,
   isPowerShell, resumeScriptPwsh, notResumingLine, parseWinProcesses, psQuote, canRestore,
 } from "./lib/core.js";
 import { agentDirs, claudeProject, claudeStartFolder, findSession } from "./lib/sessions.js";
@@ -559,9 +559,14 @@ async function check(args) {
   // wrapper runs as its child is the terminal's too (ownShell).
   const pid = terminal.pid ?? null;
   let own = pid !== null && shellPid === pid, since = null;
-  if (own) since = await startOf(pid);
+  if (own) {
+    const proc = (await processes([pid])).get(pid);
+    if (coreResumeShell(proc?.argv)) { debug("herdr-core is resuming this terminal"); return; }
+    since = proc?.since ?? null;
+  }
   else if (rec && pid !== null) {
     const table = await processes();
+    if (coreResumeShell(table.get(shellPid)?.argv)) { debug("herdr-core is resuming this terminal"); return; }
     const verdict = ownShell(table, shellPid, pid, process.env.REVIVE_SHELL);
     if (!verdict.own) { debug(verdict.why); return; }
     own = true;

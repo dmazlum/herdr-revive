@@ -21,9 +21,12 @@ Works with **Claude Code**, **Codex**, **Copilot CLI**, **Cursor**, **Droid**, *
 ![Revive](preview.png)
 
 > **Doesn't Herdr do this already?** The original `herdr` restores agent panes itself. The
-> Herdr desktop app and herdr-core don't yet: they will once agents can report how to resume
-> through OSC 7501 ([herdr-core#13](https://github.com/herdrdev/herdr-core/issues/13)).
-> Until then, Revive fills the gap.
+> Since [herdr-core 0.1.23](https://github.com/herdrdev/herdr-core/blob/v0.1.23/CHANGELOG.md),
+> the desktop app's kept terminals can also restore programs that report an OSC 7577
+> resume command (pi does). Revive leaves that startup to the core and restores agents
+> without that report through its hooks. It also provides the session dialog and forks.
+> Revive's **Auto** switch, `REVIVE_AUTO=0` and unattended flag filtering apply to
+> Revive's resumes; they do not change the core's independent restore behavior.
 
 ## Requirements
 
@@ -46,6 +49,12 @@ Works with **Claude Code**, **Codex**, **Copilot CLI**, **Cursor**, **Droid**, *
 | Muse (`muse`) | experimental (tested with muse 1.4.24 on macOS; not on Windows) | `muse resume <id>` | no fork | plugin |
 
 What "experimental" means for each one is under [Limits](#limits).
+
+With **Herdr 0.1.19's WSL mode**, Node, the agents and their hook/shell configuration
+must be installed inside the selected Linux distribution. The mod stays in Herdr's
+Windows app folder; the dialog translates that path with `wslpath` before running the
+Linux engine. Run the engine's `install` there with its translated path to configure
+the Linux agents and zsh/bash, rather than the Windows PowerShell profile.
 
 ## Features
 

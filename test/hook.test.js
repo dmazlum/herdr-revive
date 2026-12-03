@@ -692,6 +692,29 @@ test("omp's SessionStart is remembered with the command line its extension sends
   assert.equal(got["revive.transcript"], transcript);
 });
 
+test("check leaves a core OSC 7577 startup shell and its labels alone", POSIX_HARNESS, () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "revive-native-")));
+  const log = join(dir, "label.log");
+  writeFileSync(join(dir, "hc"), `#!/usr/bin/env node
+const [cmd, t] = process.argv.slice(2);
+if (cmd === "get") console.log(JSON.stringify({ address: t, state: "live", pid: 4242,
+  argv: ["/bin/zsh", "-l"],
+  labels: { "revive.agent": "pi", "revive.session": ${JSON.stringify(ID)}, "revive.shell": "1", "revive.cwd": ${JSON.stringify(dir)} } }));
+else require("node:fs").appendFileSync(${JSON.stringify(log)}, cmd + "\\n");
+`);
+  // Core intentionally projects its normal shell in `hc get`. Only the real
+  // process argv reveals that its profile is preparing the native resume.
+  writeFileSync(join(dir, "ps"), `#!/bin/sh
+echo '4242 1 Sat Oct 31 18:49:55 2026 /bin/zsh -lic "$1" __resume "$2"; exec "$0" -li /bin/zsh /bin/hc /state/resume-1-0123456789abcdef0123456789abcdef.json'
+`);
+  for (const bin of ["hc", "ps"]) chmodSync(join(dir, bin), 0o755);
+  const out = execFileSync(process.execPath, [ENGINE, "check", "--shell", "4242"], {
+    encoding: "utf8", env: { ...base, PATH: `${dir}:${process.env.PATH}`, REVIVE_HC: join(dir, "hc"), HC_TERMINAL_ID: "t1" },
+  });
+  assert.equal(out, "", "the core owns this resume");
+  assert.equal(existsSync(log), false, "Revive must not mark a native resume as its own");
+});
+
 test("check resumes into the folder's real path, and only hints at a session it can't resume by itself", POSIX_HARNESS, () => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "revive-check-")));
   const work = join(dir, "work");
