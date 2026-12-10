@@ -769,8 +769,11 @@ async function forget(args) {
   const terminal = await getTerminal(t);
   // `hc label` can't clear only while S is still on record. An agent alive in
   // the foreground may be recording a new session, so nothing is cleared then.
-  const fg = terminal.foreground?.pid;
-  if (liveAgent(terminal) && fg && alive(fg)) return;
+  // Its own command line says so, never the terminal's last report: that one
+  // outlives the agent, and a script running forget in its place would read
+  // as the agent and skip the clear for good.
+  const fg = terminal.foreground;
+  if (fg?.pid && agentKey(null, fg.argv ?? []) && alive(fg.pid)) return;
   if (readRecord(terminal.labels)?.session === session) await label(t, clearArgs());
 }
 

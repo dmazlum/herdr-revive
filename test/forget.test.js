@@ -17,7 +17,7 @@ const OTHER = "0190f3a2-7c41-7b5e-9d2a-3e6f1c8b4a18";
 const run = promisify(execFile);
 
 // A core answering on its socket: forget asks whether one is up before any `hc`.
-async function setup(t, { session = ID, foreground = { pid: 4242, argv: ["zsh"] } } = {}) {
+async function setup(t, { session = ID, foreground = { pid: 4242, argv: ["zsh"] }, app = null } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "revive-forget-"));
   const core = createServer((c) => c.end());
   const sock = join(dir, "core.sock");
@@ -27,7 +27,7 @@ async function setup(t, { session = ID, foreground = { pid: 4242, argv: ["zsh"] 
   const hc = join(dir, "hc.cjs");
   writeFileSync(hc, `#!/usr/bin/env node
 const fs = require("fs"); const [cmd, t, ...rest] = process.argv.slice(2);
-if (cmd === "get") console.log(JSON.stringify({ address: t, state: "live", pid: 4242, labels: ${JSON.stringify(labels)}, foreground: ${JSON.stringify(foreground)} }));
+if (cmd === "get") console.log(JSON.stringify({ address: t, state: "live", pid: 4242, labels: ${JSON.stringify(labels)}, foreground: ${JSON.stringify(foreground)}, status: ${JSON.stringify(app ? { app, state: "idle" } : null)} }));
 else if (cmd === "label") fs.appendFileSync(${JSON.stringify(join(dir, "labels.log"))}, JSON.stringify([t, ...rest]) + "\\n");
 `);
   chmodSync(hc, 0o755);
@@ -94,4 +94,12 @@ test("forget clears once the agent named in the foreground has exited", POSIX_HA
   const f = await setup(t, { foreground: { pid: 999999, argv: ["claude"] } });
   await f.forget(["--session", ID]);
   assert.equal(f.labelled().length, 1, "the core may still name an agent that is gone");
+});
+
+test("forget clears under a live script the terminal's last report still names as the agent", POSIX_HARNESS, async (t) => {
+  // A script running forget in the foreground once the agent has exited, its
+  // process alive (this test's), and the agent's report not yet replaced.
+  const f = await setup(t, { foreground: { pid: process.pid, argv: ["sh", "./end-session.sh"] }, app: "claude" });
+  await f.forget(["--session", ID]);
+  assert.equal(f.labelled().length, 1, "only the foreground's own command line names a live agent");
 });
