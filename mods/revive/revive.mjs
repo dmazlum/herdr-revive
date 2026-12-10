@@ -763,9 +763,15 @@ async function forget(args) {
   const i = args.indexOf("--session");
   const session = i >= 0 ? args[i + 1] : null;
   if (!t || !validId(session)) throw new Error("usage: revive.mjs forget [T] --session S");
-  // With no core, there is no label to clear, and `hc` would start a new core.
-  if (!(await coreUp())) return;
-  if (readRecord((await getTerminal(t)).labels)?.session === session) await label(t, clearArgs());
+  // With no core, there is no label to clear, and `hc` would start a new core:
+  // without HC_TERMINAL_SOCKET, the default one it talks to.
+  if (!(await coreUp(process.env.HC_TERMINAL_SOCKET || defaultSocket()))) return;
+  const terminal = await getTerminal(t);
+  // `hc label` can't clear only while S is still on record. An agent alive in
+  // the foreground may be recording a new session, so nothing is cleared then.
+  const fg = terminal.foreground?.pid;
+  if (liveAgent(terminal) && fg && alive(fg)) return;
+  if (readRecord(terminal.labels)?.session === session) await label(t, clearArgs());
 }
 
 async function auto(args) {

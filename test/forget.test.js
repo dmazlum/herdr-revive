@@ -2,7 +2,9 @@
 // "other"), which the tool that sent the signal knows was ended on purpose.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { createServer } from "node:net";
 import { mkdtempSync, writeFileSync, readFileSync, existsSync, chmodSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -12,27 +14,32 @@ const ENGINE = resolve("mods/revive/revive.mjs");
 const ID = "0190f3a2-7c41-7b5e-9d2a-3e6f1c8b4a17";
 const OTHER = "0190f3a2-7c41-7b5e-9d2a-3e6f1c8b4a18";
 
-function setup(t, session = ID) {
+const run = promisify(execFile);
+
+// A core answering on its socket: forget asks whether one is up before any `hc`.
+async function setup(t, { session = ID, foreground = { pid: 4242, argv: ["zsh"] } } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "revive-forget-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const core = createServer((c) => c.end());
+  const sock = join(dir, "core.sock");
+  await new Promise((resolve) => core.listen(sock, resolve));
+  t.after(() => { core.close(); rmSync(dir, { recursive: true, force: true }); });
   const labels = { "revive.agent": "claude", "revive.session": session, "revive.cwd": dir, "revive.shell": "4242", "revive.auto": "off" };
   const hc = join(dir, "hc.cjs");
   writeFileSync(hc, `#!/usr/bin/env node
 const fs = require("fs"); const [cmd, t, ...rest] = process.argv.slice(2);
-if (cmd === "get") console.log(JSON.stringify({ address: t, state: "live", pid: 4242, labels: ${JSON.stringify(labels)}, foreground: { pid: 4242, argv: ["zsh"] } }));
+if (cmd === "get") console.log(JSON.stringify({ address: t, state: "live", pid: 4242, labels: ${JSON.stringify(labels)}, foreground: ${JSON.stringify(foreground)} }));
 else if (cmd === "label") fs.appendFileSync(${JSON.stringify(join(dir, "labels.log"))}, JSON.stringify([t, ...rest]) + "\\n");
 `);
   chmodSync(hc, 0o755);
-  const env = { ...process.env, REVIVE_HC: hc, HC_TERMINAL_ID: "t1" };
-  delete env.HC_TERMINAL_SOCKET;
-  const run = (args, extra = {}) => execFileSync(process.execPath, [ENGINE, "forget", ...args], { env: { ...env, ...extra }, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  const env = { ...process.env, REVIVE_HC: hc, HC_TERMINAL_ID: "t1", HC_TERMINAL_SOCKET: sock };
+  const forget = (args, extra = {}) => run(process.execPath, [ENGINE, "forget", ...args], { env: { ...env, ...extra } });
   const labelled = () => (existsSync(join(dir, "labels.log")) ? readFileSync(join(dir, "labels.log"), "utf8").trim().split("\n").map((l) => JSON.parse(l)) : []);
-  return { run, labelled };
+  return { forget, labelled, sock };
 }
 
-test("forget clears this terminal's record of the session, and keeps the person's choices", POSIX_HARNESS, (t) => {
-  const f = setup(t);
-  f.run(["--session", ID]);
+test("forget clears this terminal's record of the session, and keeps the person's choices", POSIX_HARNESS, async (t) => {
+  const f = await setup(t);
+  await f.forget(["--session", ID]);
   const [call] = f.labelled();
   assert.equal(call[0], "t1");
   assert.ok(call.includes("revive.session="));
@@ -40,28 +47,51 @@ test("forget clears this terminal's record of the session, and keeps the person'
   assert.ok(!call.some((a) => a.startsWith("revive.auto=")), "auto is the person's choice for the terminal");
 });
 
-test("forget takes another terminal by its address", POSIX_HARNESS, (t) => {
-  const f = setup(t);
-  f.run(["t7", "--session", ID]);
+test("forget takes another terminal by its address", POSIX_HARNESS, async (t) => {
+  const f = await setup(t);
+  await f.forget(["t7", "--session", ID]);
   assert.equal(f.labelled()[0][0], "t7");
 });
 
-test("forget leaves a session started in the terminal since then", POSIX_HARNESS, (t) => {
-  const f = setup(t, OTHER);
-  f.run(["--session", ID]);
+test("forget leaves a session started in the terminal since then", POSIX_HARNESS, async (t) => {
+  const f = await setup(t, { session: OTHER });
+  await f.forget(["--session", ID]);
   assert.deepEqual(f.labelled(), []);
 });
 
-test("forget refuses without a valid session id or a terminal", POSIX_HARNESS, (t) => {
-  const f = setup(t);
-  assert.throws(() => f.run([]), (err) => /usage: revive.mjs forget/.test(String(err.stderr)));
-  assert.throws(() => f.run(["--session", "not an id"]), (err) => /usage: revive.mjs forget/.test(String(err.stderr)));
-  assert.throws(() => f.run(["--session", ID], { HC_TERMINAL_ID: "" }), (err) => /usage: revive.mjs forget/.test(String(err.stderr)));
+test("forget refuses without a valid session id or a terminal", POSIX_HARNESS, async (t) => {
+  const f = await setup(t);
+  const usage = (err) => /usage: revive.mjs forget/.test(String(err.stderr));
+  await assert.rejects(f.forget([]), usage);
+  await assert.rejects(f.forget(["--session", "not an id"]), usage);
+  await assert.rejects(f.forget(["--session", ID], { HC_TERMINAL_ID: "" }), usage);
   assert.deepEqual(f.labelled(), []);
 });
 
-test("forget does not start a core that is down", POSIX_HARNESS, (t) => {
-  const f = setup(t);
-  f.run(["--session", ID], { HC_TERMINAL_SOCKET: join(tmpdir(), `revive-no-core-${process.pid}.sock`) });
+test("forget does not start a core that is down", POSIX_HARNESS, async (t) => {
+  const f = await setup(t);
+  const down = join(tmpdir(), `revive-no-core-${process.pid}.sock`);
+  await f.forget(["--session", ID], { HC_TERMINAL_SOCKET: down });
   assert.deepEqual(f.labelled(), []);
+});
+
+test("forget checks the default core when HC_TERMINAL_SOCKET is unset", POSIX_HARNESS, async (t) => {
+  const f = await setup(t);
+  await f.forget(["t1", "--session", ID], { HC_TERMINAL_SOCKET: "", REVIVE_HC_SOCKET: join(tmpdir(), `revive-no-core-${process.pid}.sock`) });
+  assert.deepEqual(f.labelled(), [], "a default core that is down is left alone");
+  await f.forget(["t1", "--session", ID], { HC_TERMINAL_SOCKET: "", REVIVE_HC_SOCKET: f.sock });
+  assert.equal(f.labelled().length, 1, "a default core that is up is asked");
+});
+
+test("forget leaves the record while an agent runs in the terminal's foreground", POSIX_HARNESS, async (t) => {
+  // This test's own process stands in for an agent that is alive.
+  const f = await setup(t, { foreground: { pid: process.pid, argv: ["claude"] } });
+  await f.forget(["--session", ID]);
+  assert.deepEqual(f.labelled(), [], "a live agent may be recording a new session");
+});
+
+test("forget clears once the agent named in the foreground has exited", POSIX_HARNESS, async (t) => {
+  const f = await setup(t, { foreground: { pid: 999999, argv: ["claude"] } });
+  await f.forget(["--session", ID]);
+  assert.equal(f.labelled().length, 1, "the core may still name an agent that is gone");
 });
