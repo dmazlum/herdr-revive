@@ -1,0 +1,51 @@
+name: Bug report
+description: Report a problem with Revive.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: For security issues, [send a private report](https://github.com/dmazlum/herdr-revive/security/advisories/new).
+  - type: dropdown
+    id: area
+    attributes:
+      label: Where did it happen?
+      options:
+        - Automatic resume after a reboot or Herdr core restart
+        - Manual resume in the Revive dialog
+        - Forking a session
+        - Install or update
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: Include your OS and shell, Herdr and Revive versions, and the agent CLI and its version.
+      placeholder: 'Example: macOS 26, zsh, Herdr 0.1.24, Revive 0.15.0, Codex 0.x'
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: List the steps and include any relevant settings, such as whether Auto was enabled.
+      placeholder: |
+        1. Start an agent in a Herdr terminal and send a message.
+        2. Restart Herdr core.
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Expected and actual behavior
+      placeholder: |
+        Expected:
+        Actual:
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or screenshots
+      description: Share the relevant Revive message or a screenshot. Remove secrets, session IDs, private paths, and conversation content.
