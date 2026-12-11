@@ -335,7 +335,8 @@ changes nothing when they already are.
 2. **Forget or keep.** When the session ends, `SessionEnd` tells why. You ended it: the
    labels go. A signal ended it (reason `other`): the labels stay, unless whatever sent the
    signal meant it and says so with `revive.mjs forget --session <id>` once the agent is
-   gone (a script that ends its own session and leaves the shell). `/clear` leaves them to
+   gone. Revive stores a forget marker for that session id. The next recorded session
+   replaces the record and removes the markers it sees. `/clear` leaves them to
    the new session, which records itself. Droid sends Claude Code's reasons. Cursor's
    `completed` and `user_close` forget the session; anything else (`aborted`, `error`, …)
    keeps it. Copilot CLI's `complete` (a `-p` run) forgets it, and its `user_exit` forgets
