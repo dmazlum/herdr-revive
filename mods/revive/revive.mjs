@@ -11,13 +11,16 @@
 //   revive.mjs failed             the resume printed by `check` gave up at once
 //   revive.mjs list [--focus T]   every remembered session, as JSON, for the dialog
 //   revive.mjs resume T           resume T's session in T's shell
+//   revive.mjs forget [T] --session S
+//                                 S, on record in T (this terminal by default),
+//                                 was ended on purpose by a signal: forget it
 //   revive.mjs auto T on|off      allow or stop automatic resume for T
 //   revive.mjs restore T on|off   omp only: resume T's session with --restore, which goes
 //                                 on with its unfinished turn, or with --resume (the default)
 //   revive.mjs adopt [T] [--dry-run]
-//                                 remember the running Claude Code sessions
-//                                 nobody recorded (started before Revive was
-//                                 installed), or only T's; --dry-run says what
+//                                 remember the running Claude Code and Codex
+//                                 sessions nobody recorded (started before Revive
+//                                 was installed, or with hooks off), or only T's; --dry-run says what
 //                                 it would write
 //   revive.mjs install [--zsh] [--bash] [--no-shell] [--no-codex] [--no-pi] [--no-omp] [--no-droid] [--no-cursor] [--no-copilot] [--no-agy] [--no-muse]
 //   revive.mjs uninstall
@@ -26,18 +29,19 @@
 // Hooks never fail an agent: every error is swallowed and the exit code is 0.
 
 import { execFile, execFileSync, spawn } from "node:child_process";
-import { existsSync, readFileSync, readdirSync, writeFileSync, copyFileSync, mkdirSync, renameSync, realpathSync, rmSync, statSync, lstatSync, symlinkSync, chmodSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, writeFileSync, copyFileSync, mkdirSync, renameSync, realpathSync, readlinkSync, rmSync, statSync, lstatSync, symlinkSync, chmodSync } from "node:fs";
 import { createConnection } from "node:net";
 import { homedir } from "node:os";
 import { delimiter, dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import {
-  AGENTS, agentKey, carriedFlags, safeFlags, hookOwner, hookPayload, endAction, isOneShot, readRecord, labelArgs, clearArgs, resumedArgs,
-  stateOf, shouldResume, ownShell, promptShell, idleWrappedShell, resumeScript, resumeLine, shQuote, shJoin, validId, needsOf, shortId, needsHint, unresumable,
+  AGENTS, agentKey, carriedFlags, safeFlags, hookOwner, hookPayload, endAction, isOneShot, readRecord, labelArgs, clearArgs, resumedArgs, forgetArgs, recordArgs,
+  stateOf, shouldResume, ownShell, promptShell, coreResumeShell, idleWrappedShell, resumeScript, resumeLine, shQuote, shJoin, validId, needsOf, shortId, needsHint, unresumable,
   isPowerShell, resumeScriptPwsh, notResumingLine, parseWinProcesses, psQuote, canRestore,
 } from "./lib/core.js";
 import { agentDirs, claudeProject, claudeStartFolder, findSession } from "./lib/sessions.js";
+import { defaultSocket, exitRecorded } from "./lib/extension.js";
 import { VERSION } from "./lib/update.js";
 
 const run = promisify(execFile);
@@ -93,8 +97,7 @@ async function hc(args, env = process.env, { timeout = 10_000 } = {}) {
  * The socket an `hc` with no HC_TERMINAL_SOCKET talks to: the default core's,
  * under XDG_STATE_HOME (or ~/.local/state). REVIVE_HC_SOCKET: another, for tests.
  */
-export const defaultSocket = (env = process.env, home = homedir()) =>
-  env.REVIVE_HC_SOCKET || join(env.XDG_STATE_HOME || join(home, ".local", "state"), "herdr-core", "default", "default.sock");
+export { defaultSocket };
 
 /**
  * Whether herdr-core answers on the terminal's socket. An `hc` older than
@@ -248,21 +251,22 @@ async function hook(args = []) {
   const owner = hookOwner(table, process.ppid, target);
   if (!owner.owned) return skip(`not the foreground agent's hook (from ${process.ppid} to ${target}, ${table.size} processes)`);
 
-  if (event === "SessionStart" || agyStop) {
-    // The command line: the foreground's (exact words), else the agent
-    // process the hook came from, when a wrapper with another name runs it.
-    const fgArgv = terminal.foreground?.argv ?? terminal.argv ?? [];
-    // pi and omp rename their process, which hides their flags: their extension sends the command line.
-    const sent = payload.argv;
-    const argv = sent && agentKey(null, sent) ? sent : agentKey(null, fgArgv) ? fgArgv : table.get(owner.agent)?.argv ?? fgArgv;
-    // The command line first: the terminal's last OSC report may still be a
-    // previous agent's, sent before this one reported anything.
-    const key = agentKey(null, argv) ?? hintOf(args) ?? payload.agent ?? agentKey(terminal.status?.app);
+  // The command line: the foreground's (exact words), else the agent
+  // process the hook came from, when a wrapper with another name runs it.
+  const fgArgv = terminal.foreground?.argv ?? terminal.argv ?? [];
+  // pi and omp rename their process, which hides their flags: their extension sends the command line.
+  const sent = payload.argv;
+  const argv = sent && agentKey(null, sent) ? sent : agentKey(null, fgArgv) ? fgArgv : table.get(owner.agent)?.argv ?? fgArgv;
+  // The command line first: the terminal's last OSC report may still be a
+  // previous agent's, sent before this one reported anything.
+  const key = agentKey(null, argv) ?? hintOf(args) ?? payload.agent ?? agentKey(terminal.status?.app);
+  const recordsSession = event === "SessionStart" || agyStop;
+  // A headless Grok resume can report the same id at both ends. Keep the
+  // interactive record when that batch process starts or exits.
+  if ((recordsSession || (event === "SessionEnd" && key === "grok")) && isOneShot(key, argv)) return skip("a one-shot run");
+
+  if (recordsSession) {
     if (!key) return skip(`no known agent in ${JSON.stringify(argv.slice(0, 2))}`);
-    // `claude -p "…"` or `codex exec` typed in the terminal: it answers and
-    // quits, and its SessionEnd ("other") would leave its session on record in
-    // place of the interactive one. Neither is worth bringing back.
-    if (isOneShot(key, argv)) return skip("a one-shot run");
     const same = rec?.session === session;
     let flags = carriedFlags(key, argv);
     try {
@@ -272,10 +276,17 @@ async function hook(args = []) {
     // The hook runs in the agent's environment: whether it keeps its sessions
     // somewhere else. Only the names are recorded (see `needs` in core.js).
     const needs = needsOf(key, argv, process.env);
-    await label(t, labelArgs({
+    // Claude Code's payload cwd is the session's current folder, which follows
+    // a `cd` into one of its additional directories; `--resume` only finds the
+    // session from the folder it started in, which its transcript keeps. A new
+    // session has no transcript yet, and there the payload's folder is its start;
+    // a known one whose transcript can't be read keeps the folder on record.
+    const started = key !== "claude" ? null
+      : claudeStartFolder({ dirs: agentDirs(process.env), session, cwd: payload.cwd || null }).cwd || (same ? rec.cwd : null);
+    await label(t, recordArgs({
       agent: key,
       session,
-      cwd: payload.cwd || terminal.foreground?.cwd || terminal.cwd || "",
+      cwd: started || payload.cwd || terminal.foreground?.cwd || terminal.cwd || "",
       flags: JSON.stringify(flags),
       env: null,
       needs: needs.length ? JSON.stringify(needs) : null,
@@ -289,7 +300,7 @@ async function hook(args = []) {
       // The same session starting again (a resume, a compaction) keeps its
       // "resumed" mark; a new one starts without.
       resumed: same ? rec.resumed : null,
-    }));
+    }, terminal.labels));
     // agy has no SessionEnd: a detached waiter settles the record when agy exits.
     if (key === "agy") watchLater(t, terminal.pid, session, owner.agent ?? target);
     return;
@@ -509,7 +520,10 @@ function primeOwners(terminals) {
   winOwners(terminals.map((t) => readRecord(t.labels)?.cwd).filter(Boolean).map(real).filter(Boolean));
 }
 
-const loadRecord = (labels) => vetRecord(readRecord(labels));
+const loadRecord = (labels, terminal) => {
+  const rec = readRecord(labels);
+  return exitRecorded(rec, terminal) ? null : vetRecord(rec);
+};
 
 // ── the shell ───────────────────────────────────────────────────────────────
 
@@ -543,15 +557,20 @@ async function check(args) {
   // Which shell reads what this prints: POSIX sh (zsh, bash) or PowerShell's block.
   const dialect = args.includes("--dialect") && args[args.indexOf("--dialect") + 1] === "pwsh" ? "pwsh" : "posix";
   const terminal = await getTerminal(t);
-  const rec = loadRecord(terminal.labels);
+  const rec = loadRecord(terminal.labels, terminal.address || t);
   const debug = (why) => { if (process.env.REVIVE_DEBUG) process.stderr.write(`revive: ${why}\n`); };
   // The terminal's own shell is the common case and needs no ps. A shell a
   // wrapper runs as its child is the terminal's too (ownShell).
   const pid = terminal.pid ?? null;
   let own = pid !== null && shellPid === pid, since = null;
-  if (own) since = await startOf(pid);
+  if (own) {
+    const proc = (await processes([pid])).get(pid);
+    if (coreResumeShell(proc?.argv)) { debug("herdr-core is resuming this terminal"); return; }
+    since = proc?.since ?? null;
+  }
   else if (rec && pid !== null) {
     const table = await processes();
+    if (coreResumeShell(table.get(shellPid)?.argv)) { debug("herdr-core is resuming this terminal"); return; }
     const verdict = ownShell(table, shellPid, pid, process.env.REVIVE_SHELL);
     if (!verdict.own) { debug(verdict.why); return; }
     own = true;
@@ -619,7 +638,7 @@ function runningSession(t, agent, fgSince) {
   if (!t.foreground?.pid) return null;
   const dirs = agentDirs();
   const now = t.foreground.cwd ?? t.cwd ?? null;
-  const session = findSession(agent, { dirs, pid: t.foreground.pid, cwd: now, startedMs: startMs(fgSince) });
+  const session = findSession(agent, { dirs, pid: t.foreground.pid, cwd: now, startedMs: startMs(fgSince), argv: t.foreground.argv });
   if (!session) return null;
   // Claude Code files a conversation under the folder it started in, and
   // finds it only from there; the agent may have moved since.
@@ -636,7 +655,7 @@ function runningSession(t, agent, fgSince) {
 const foregroundGone = (t, procs) => IS_WIN && Boolean(t.foreground?.pid) && t.foreground.pid !== t.pid && !procs.has(t.foreground.pid);
 
 function describe(t, since, focus, fgSince = null, procs = null) {
-  const rec = loadRecord(t.labels);
+  const rec = loadRecord(t.labels, t.address);
   const live = procs && foregroundGone(t, procs) ? null : liveAgent(t);
   const entry = {
     address: t.address,
@@ -647,18 +666,18 @@ function describe(t, since, focus, fgSince = null, procs = null) {
     rec,
     state: rec ? stateOf(rec, { live: live === rec.agent, pid: t.pid ?? null, since }) : null,
   };
-  // A live agent nobody recorded yet (started before Revive was installed),
-  // found from the files it writes (lib/sessions.js).
+  // A live agent nobody recorded yet (started before Revive was installed, or
+  // with its hooks off), found from the files it writes (lib/sessions.js).
   if (!rec && live) {
     const found = runningSession(t, live, fgSince);
     if (found) {
       entry.rec = { agent: live, session: found.session, cwd: found.cwd, flags: carriedFlags(live, t.foreground.argv), shell: t.pid, auto: true };
       entry.state = "running";
       entry.unrecorded = true;
-      // Only Claude Code's and Grok's can be remembered (`adopt`): false, with
+      // Only a session found for sure can be remembered (`adopt`): false, with
       // why, while Claude Code's start folder can't be told; absent for the others.
-      if (ADOPTABLE.includes(live)) entry.rememberable = !found.why;
-      if (ADOPTABLE.includes(live) && found.why) entry.rememberWhy = found.why;
+      if (REMEMBERABLE.includes(live)) entry.rememberable = !found.why;
+      if (REMEMBERABLE.includes(live) && found.why) entry.rememberWhy = found.why;
     }
   }
   // An agent running with nothing on record: the dialog still names it, and its folder.
@@ -676,6 +695,17 @@ async function list(args) {
   primeOwners(terminals);
   const since = (pid) => (pid ? procs.get(pid)?.since ?? null : null);
   const entries = terminals.map((t) => describe(t, since(t.pid), focus, since(t.foreground?.pid), procs)).filter((e) => e.rec || e.address === focus);
+  // As adopt decides: a session found in two terminals, or already on record
+  // in another, can't be remembered from either.
+  const taken = new Set(entries.filter((e) => e.rec && !e.unrecorded).map((e) => e.rec.session));
+  const seen = new Map();
+  for (const e of entries) if (e.unrecorded) seen.set(e.rec.session, (seen.get(e.rec.session) ?? 0) + 1);
+  for (const e of entries) {
+    if (!e.unrecorded || !e.rememberable) continue;
+    const why = taken.has(e.rec.session) ? "its session is already remembered in another terminal"
+      : seen.get(e.rec.session) > 1 ? "another terminal holds the same session" : null;
+    if (why) { e.rememberable = false; e.rememberWhy = why; }
+  }
   // The setup only changes on install; the dialog asks for it when it opens and after.
   const out = { entries };
   if (args.includes("--setup")) out.setup = doctorReport();
@@ -685,7 +715,7 @@ async function list(args) {
 async function resume(args) {
   const t = args[0];
   const terminal = await getTerminal(t);
-  const rec = loadRecord(terminal.labels);
+  const rec = loadRecord(terminal.labels, terminal.address || t);
   if (!rec) throw new Error(`${t} has no remembered session.`);
   // Herdr can show a killed agent as the foreground for a moment on Windows.
   const fgGone = IS_WIN && terminal.foreground?.pid ? foregroundGone(terminal, await processes([terminal.foreground.pid])) : false;
@@ -722,6 +752,31 @@ async function resume(args) {
   await hc(["send", t, line], env, { timeout: 90_000 });
 }
 
+/**
+ * Claude Code reports a SIGTERM as SessionEnd "other", which the hook keeps as
+ * a crash worth bringing back. A tool that ends its agent that way on purpose
+ * (an "eject" that kills the session and leaves its shell) says so here, or
+ * the next restart resumes a session the person was done with. Only S goes: a
+ * session started in T since then keeps its record.
+ */
+async function forget(args) {
+  const t = args[0] && !args[0].startsWith("--") ? args[0] : process.env.HC_TERMINAL_ID;
+  const i = args.indexOf("--session");
+  const session = i >= 0 ? args[i + 1] : null;
+  if (!t || !validId(session)) throw new Error("usage: revive.mjs forget [T] --session S");
+  // With no core, there is no label to clear, and `hc` would start a new core:
+  // without HC_TERMINAL_SOCKET, the default one it talks to.
+  if (!(await coreUp(process.env.HC_TERMINAL_SOCKET || defaultSocket()))) return;
+  const terminal = await getTerminal(t);
+  // Skip a still-running agent. The terminal's last report can outlive that agent,
+  // so use the foreground process's own command line.
+  const fg = terminal.foreground;
+  if (fg?.pid && agentKey(null, fg.argv ?? []) && alive(fg.pid)) return;
+  // A new session can be recorded after this read. Mark only the matching id,
+  // so this write cannot erase the new record.
+  if (readRecord(terminal.labels)?.session === session) await label(t, forgetArgs(session));
+}
+
 async function auto(args) {
   const [t, value] = args;
   await label(t, labelArgs({ auto: value === "off" ? "off" : null }));
@@ -736,7 +791,8 @@ async function restore(args) {
   const [t, value] = args;
   if (!t || !["on", "off"].includes(value)) throw new Error("usage: revive.mjs restore T on|off");
   if (value === "on") {
-    const rec = loadRecord((await getTerminal(t)).labels);
+    const terminal = await getTerminal(t);
+    const rec = loadRecord(terminal.labels, terminal.address || t);
     if (rec && !canRestore(rec.agent)) throw new Error(`${AGENTS[rec.agent]?.name ?? rec.agent} can't go on with an interrupted turn; only omp can.`);
   }
   await label(t, labelArgs({ restore: value === "on" ? "on" : null }));
@@ -744,20 +800,18 @@ async function restore(args) {
 
 // ── adopt ───────────────────────────────────────────────────────────────────
 
+/** The agents whose running session Revive can find for sure, and so remember (`adopt`). */
+const REMEMBERABLE = ["claude", "codex", "grok"];
+const CODEX_UNFOUND = "Revive finds a Codex session only when its first message was given on the command line; start it again to record it";
+
 /**
  * What adopting a terminal would record: `{ agent, session, fields }`, the
  * labels its SessionStart hook would have written; `{ agent, why }` for an
  * agent Revive won't record; or null (no agent, or one already on record).
- * Every value comes from the agent's own process: its session file in this
- * user's Claude folder, its live command line, the transcript `--resume`
- * reads. A label is only asked whether a record exists, so none can make
- * adopt record anything, and what it writes is read back through the same
- * filters as a hook's (readRecord, vetRecord).
+ * Session data comes from the agent's files and live command line. Labels
+ * indicate whether a record exists, and the same filters validate the new
+ * record as for a hook (readRecord, vetRecord).
  */
-// Agents whose running session is named for sure by a file keyed by its process:
-// Claude Code's sessions/<pid>.json, Grok's active_sessions.json.
-const ADOPTABLE = ["claude", "grok"];
-
 function adoption(t, procs) {
   if (readRecord(t.labels)) return null;
   const agent = liveAgent(t);
@@ -765,12 +819,9 @@ function adoption(t, procs) {
   const argv = t.foreground?.argv ?? [];
   // `claude -p` typed in the terminal: it answers and quits, as for the hook.
   if (isOneShot(agent, argv)) return { agent, why: "a one-shot run, with no session to bring back" };
-  // Only Claude Code's sessions/<pid>.json and Grok's active_sessions.json name
-  // a session for sure. The others are found by the newest file in their
-  // folder's store, good enough to show but not to keep as a record.
-  if (!ADOPTABLE.includes(agent)) return { agent, why: "only a running Claude Code or Grok session can be remembered; start it again to record it" };
+  if (!REMEMBERABLE.includes(agent)) return { agent, why: "only a running Claude Code, Codex or Grok session can be remembered; start it again to record it" };
   const found = runningSession(t, agent, procs.get(t.foreground?.pid)?.since);
-  if (!found || !validId(found.session)) return { agent, why: "Revive can't find its session from its files" };
+  if (!found || !validId(found.session)) return { agent, why: agent === "codex" ? CODEX_UNFOUND : "Revive can't find its session from its files" };
   const { session, cwd } = found;
   if (found.why) return { agent, session, why: found.why };
   // The folder a resume would `cd` to, checked now as it will be then.
@@ -808,27 +859,35 @@ function adoption(t, procs) {
  */
 async function adoptRunning({ only = null, dry = false } = {}) {
   const all = await listTerminals();
-  const local = all.filter((t) => !t.address.includes("/") && (!only || t.address === only));
-  if (only && !local.length) throw new Error(`${only} is not a live terminal on this computer.`);
+  const local = all.filter((t) => !t.address.includes("/"));
+  if (only && !local.some((t) => t.address === only)) throw new Error(`${only} is not a live terminal on this computer.`);
   const pids = local.flatMap((t) => [t.pid, t.foreground?.pid]).filter(Boolean);
   const procs = pids.length ? await processes([...new Set(pids)]) : new Map();
   primeOwners(local);
-  const results = [];
+  // Every local terminal is planned, even for `adopt T`: another one finding
+  // the same session means neither can be told for sure.
+  const plans = [];
   for (const t of local) {
     const plan = adoption(t, procs);
-    if (only && !plan) throw new Error(readRecord(t.labels) ? `${only} already has a remembered session.` : `No agent session in ${only}.`);
-    if (plan) results.push({ address: t.address, where: t.labels?.where ?? null, ...plan });
+    if (t.address === only && !plan) throw new Error(readRecord(t.labels) ? `${only} already has a remembered session.` : `No agent session in ${only}.`);
+    if (plan) plans.push({
+      address: t.address,
+      where: t.labels?.where ?? null,
+      ...plan,
+      args: plan.fields ? recordArgs(plan.fields, t.labels) : [],
+    });
   }
   const taken = new Set(all.map((t) => readRecord(t.labels)?.session).filter(Boolean));
   const seen = new Map();
-  for (const r of results) if (r.fields) seen.set(r.session, (seen.get(r.session) ?? 0) + 1);
+  for (const r of plans) if (r.fields) seen.set(r.session, (seen.get(r.session) ?? 0) + 1);
+  const results = only ? plans.filter((r) => r.address === only) : plans;
   for (const r of results) {
     if (!r.fields) continue;
     r.why = taken.has(r.session) ? "its session is already remembered in another terminal"
       : seen.get(r.session) > 1 ? "another terminal holds the same session" : undefined;
     if (r.why) { delete r.fields; continue; }
     if (dry) continue;
-    try { await label(r.address, labelArgs(r.fields)); }
+    try { await label(r.address, r.args); }
     catch (err) { r.why = `hc label failed: ${String(err?.stderr || err?.message || err).trim()}`; r.failed = true; delete r.fields; }
   }
   if (only && results[0]?.why) throw new Error(`Won't remember ${AGENTS[results[0].agent].name} in ${only}: ${results[0].why}.`);
@@ -846,7 +905,7 @@ function adoptReport(results, { dry = false } = {}) {
     lines.push(`${dry ? "Would remember" : "Remembered"} ${done.length} running session${done.length === 1 ? "" : "s"}:`);
     for (const r of done) {
       lines.push(`  ${at(r)}  ${AGENTS[r.agent].name} ${shortId(r.session)}  ${tilde(r.fields.cwd)}`);
-      if (dry) lines.push(`    ${shJoin([hcBin(), "label", r.address, ...labelArgs(r.fields)])}`);
+      if (dry) lines.push(`    ${shJoin([hcBin(), "label", r.address, ...r.args])}`);
     }
   }
   if (left.length) lines.push("Not remembered:", ...left.map((r) => `  ${at(r)}  ${AGENTS[r.agent].name}: ${r.why}`));
@@ -893,7 +952,12 @@ const hookCommand = (agent = null, portable = false) => {
   const base = portable ? PORTABLE_HOOK_COMMAND : HOOK_COMMAND;
   return agent ? `${base} --agent ${agent}` : base;
 };
-const claudeSettings = () => join(claudeDir(), "settings.json");
+const grokHookDir = () => join(homedir(), ".claude");
+const claudeHookTarget = (dir, present) => ({
+  dir, present, files: () => [join(dir(), "settings.json")],
+  edit: (doc, options) => withHooks(doc, { ...options, portable: true }),
+  has: hasHooks,
+});
 const codexDir = () => process.env.CODEX_HOME || join(homedir(), ".codex");
 const codexHooks = () => join(codexDir(), "hooks.json");
 const piDir = () => process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
@@ -1108,12 +1172,13 @@ function zshDir() {
  * not from USERPROFILE, so a test home can't move it.
  */
 const psProfiles = {};
-function psProfile(kind) {
+export function psProfile(kind) {
   const override = process.env[kind === "pwsh" ? "REVIVE_PWSH_PROFILE" : "REVIVE_POWERSHELL_PROFILE"];
   if (override) return override;
   if (psProfiles[kind] !== undefined) return psProfiles[kind];
   try {
-    const out = execFileSync(kind === "pwsh" ? "pwsh" : "powershell", ["-NoProfile", "-NonInteractive", "-Command", "$PROFILE.CurrentUserCurrentHost"],
+    // Windows PowerShell 5.1 otherwise prints localized paths in its OEM code page.
+    const out = execFileSync(kind === "pwsh" ? "pwsh" : "powershell", psArgs("$PROFILE.CurrentUserCurrentHost"),
       { encoding: "utf8", timeout: 15_000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] }).trim();
     psProfiles[kind] = isAbsolute(out) ? out : null;
   } catch { psProfiles[kind] = null; /* that PowerShell isn't installed */ }
@@ -1435,7 +1500,9 @@ const CODEX_HOOKS = { matcher: true, timeouts: { SessionEnd: 3 } };
  */
 const HOOK_TARGETS = {
   // Like Codex: only when Claude Code is there, so a Codex-only setup gets no ~/.claude.
-  claude: { dir: claudeDir, present: () => existsSync(claudeDir()), files: () => [claudeSettings()], edit: (d, o) => withHooks(d, { ...o, portable: true }), has: hasHooks },
+  claude: claudeHookTarget(claudeDir, () => existsSync(claudeDir())),
+  // Grok reads the home-level compatibility file even when Claude uses an override.
+  grok: claudeHookTarget(grokHookDir, () => hasCli("grok", IS_WIN ? [] : [join(homedir(), ".local", "bin")])),
   codex: {
     dir: codexDir,
     present: () => existsSync(codexDir()),
@@ -1599,7 +1666,7 @@ async function unremembered() {
   return (await adoptRunning({ dry: true })).filter((r) => r.fields).length;
 }
 
-const unrememberedNote = (n) => `${n} running Claude Code or Grok session${n === 1 ? " isn't" : "s aren't"} remembered yet: revive.mjs adopt --dry-run lists ${n === 1 ? "it" : "them"}, and revive.mjs adopt remembers ${n === 1 ? "it" : "them"}.`;
+const unrememberedNote = (n) => `${n} running session${n === 1 ? " isn't" : "s aren't"} remembered yet: revive.mjs adopt --dry-run lists ${n === 1 ? "it" : "them"}, and revive.mjs adopt remembers ${n === 1 ? "it" : "them"}.`;
 
 /** Why an `hc` call failed, in one line. */
 const hcFailure = (err) => (err?.code === "ENOENT" ? `${hcBin()} isn't on PATH` : String(err?.stderr || err?.message || err).trim().split("\n")[0]);
@@ -1621,7 +1688,13 @@ function linkExtension(key, remove, win = IS_WIN) {
     return true;
   }
   if (isExtension(key, target)) return false;
-  if (lstatSync(target, { throwIfNoEntry: false })) throw new Error(`${target} is not Revive's ${AGENTS[key].name} extension; Revive won't replace it.`);
+  const existing = lstatSync(target, { throwIfNoEntry: false });
+  // A missing destination has no marker to establish ownership. Even a path
+  // that looks like Revive's may belong to another tool: leave the link intact.
+  if (existing?.isSymbolicLink() && !existsSync(target)) {
+    throw new Error(`${target} is a dangling symlink to ${JSON.stringify(readlinkSync(target))}; Revive can't verify that it owns this ${AGENTS[key].name} extension link and won't replace it. Check its destination; if it is a stale Revive link, remove only this symlink and run revive.mjs install again.`);
+  }
+  if (existing) throw new Error(`${target} is not Revive's ${AGENTS[key].name} extension; Revive won't replace it.`);
   mkdirSync(dirname(target), { recursive: true });
   // Windows makes links only for administrators (or in Developer Mode): there,
   // a one-line file that loads the mod's extension stands in for the link.
@@ -1651,8 +1724,6 @@ export function doctorReport() {
     ...Object.fromEntries(EXTENSION_AGENTS.map((key) => [key, existsSync(EXTENSIONS[key].dir()) ? safe(() => isExtension(key, extensionPath(key))) : null])),
     // A short wait: the panel asks for this on every refresh.
     muse: musePresent() ? safe(() => Boolean(museState(5_000)?.trusted)) : null,
-    // Grok runs Claude Code's hooks (~/.claude/settings.json): ready when those are in.
-    grok: hasCli("grok", IS_WIN ? [] : [join(homedir(), ".local", "bin")]) ? Boolean(hooks.claude) : null,
     shell: Object.fromEntries(Object.entries(RC).map(([s, rc]) => [s, safe(() => { const f = rc(); return Boolean(f) && readText(f).includes(BEGIN); })])),
   };
   // Windows: whether PowerShell runs a profile at all (see executionPolicy).
@@ -1671,6 +1742,7 @@ const COMMANDS = {
   failed: { run: failed, quiet: true },
   list: { run: list },
   resume: { run: resume },
+  forget: { run: forget },
   auto: { run: auto },
   restore: { run: restore },
   adopt: { run: adopt },

@@ -7,11 +7,12 @@
 // work while this dialog, and the app, are closed.
 
 import { View, div, image, svg } from "gpui-kit";
-import { v_flex, h_flex } from "gpui-base";
-import { exec, run, theme, focused, appHome, home, props, closeOverlay, notify, shared, setShared } from "herdr";
+import { v_flex, h_flex, Scrollbar } from "gpui-base";
+import { run, theme, focused, home, props, closeOverlay, notify, shared, setShared } from "herdr";
 import * as herdr from "herdr";
 import { AGENTS, canFork, canRestore, command, shortId, ago, unresumable, needsCommand, cameBack } from "./lib/core.js";
 import { updater, VERSION, PROMPT, RELEASES } from "./lib/update.js";
+import { engineRunner, onWindows as runtimeWindows } from "./lib/runtime.js";
 
 /**
  * Whether `herdr-app check` is loading the dialog: `init()` runs for real
@@ -25,14 +26,11 @@ const checking = () => {
 };
 
 /**
- * Whether the app runs on Windows, where herdr-core starts PowerShell: a
+ * Whether the terminals run on Windows, where herdr-core starts PowerShell: a
  * command shown to copy is written in its syntax there. Read from the module
  * like `checking`, so a Herdr without `window()` still loads the mod.
  */
-const onWindows = () => {
-  try { return typeof herdr.window === "function" && herdr.window()?.platform === "windows"; }
-  catch { return false; }
-};
+const onWindows = () => runtimeWindows(herdr);
 
 /**
  * Why a running session can't be forked from here, or null. A fork opens a new
@@ -43,7 +41,6 @@ const onWindows = () => {
 const unforkable = (rec) => (rec?.needs?.length ? `It ran with ${rec.needs.join(", ")}: fork it from its own shell.`
   : rec?.cwdRefused ? "Its folder is missing, not yours, or writable by others." : null);
 
-const ENGINE = () => `${appHome()}/mods/revive/revive.mjs`;
 // svg() paths resolve against the app's folder, like the engine's.
 const ICONS = "mods/revive/icons";
 const MONO = "JetBrains Mono";
@@ -68,7 +65,10 @@ function listMaxH(extra) {
   let height = null;
   try { height = window.viewport_size()?.height; } catch { /* no window yet */ }
   if (!Number.isFinite(height) || height <= 0) return null;
-  return Math.max(160, Math.floor(height * MAX_SHARE) - CHROME_H - extra);
+  // viewport_size is in window px; layout lengths are scaled by the app's zoom.
+  let zoom = 1;
+  try { zoom = Number(herdr.settings()?.zoom) || 1; } catch { /* older app */ }
+  return Math.max(160, Math.floor((height / zoom) * MAX_SHARE) - CHROME_H - extra);
 }
 
 /** A folder the way a shell prompt shows it: the home folder as `~`. */
@@ -90,15 +90,10 @@ const STATE = {
 const NEEDS_YOU = new Set(["lost", "interrupted", "failed"]);
 // Claude Code and pi write a session down only once it has a message; until then a resume finds nothing.
 const NO_MESSAGE = "This session has no message yet, so there is nothing to fork. Send it one first.";
+const NOT_RECORDED = "Not recorded when it started (before Revive was installed, or with its hooks off)";
 const NO_MESSAGE_UNRECORDED = "This session has no message yet, so there is nothing to fork or remember. Send it one first.";
 
-async function engine(args) {
-  let r;
-  try { r = await exec("node", [ENGINE(), ...args]); }
-  catch (e) { return { ok: false, error: `Couldn't run node: ${e}` }; }
-  if (r.code !== 0) return { ok: false, error: (r.stderr || r.stdout).trim() || `revive.mjs exited ${r.code}` };
-  return { ok: true, out: r.stdout };
-}
+const engine = engineRunner(herdr);
 
 // ── pieces ──────────────────────────────────────────────────────────────────
 
@@ -439,14 +434,14 @@ export default class Revive extends View {
     // Resume by hand that the engine would refuse: why, and what to run instead.
     const stuck = NEEDS_YOU.has(state) ? unresumable(rec) : null;
     const byHand = stuck?.needs ? needsCommand(rec, { dialect: onWindows() ? "pwsh" : "posix" }) : null;
-    // Started before Revive was installed, and a Claude Code session (the
-    // engine says): Remember records it. No message yet: nothing to remember.
+    // Not recorded when it started, and a session the engine can find for
+    // sure (Claude Code, Codex): Remember records it. No message yet: nothing to remember.
     const remembers = Boolean(entry.unrecorded) && entry.rememberable != null;
     const rememberable = remembers && entry.rememberable && entry.forkable !== false;
     const notes = [
-      remembers ? "Started before Revive was installed: it can be forked, but won't come back by itself until you remember it."
-        : entry.unrecorded ? (forks ? "Started before Revive was installed: it can be forked, but won't come back by itself."
-          : "Started before Revive was installed: it won't come back by itself.") : null,
+      remembers ? `${NOT_RECORDED}: it can be forked, but won't come back by itself until you remember it.`
+        : entry.unrecorded ? (forks ? `${NOT_RECORDED}: it can be forked, but won't come back by itself.`
+          : `${NOT_RECORDED}: it won't come back by itself.`) : null,
       running && !forks ? `${agent?.name ?? rec.agent} can't fork a session.` : null,
       forks && empty ? blocked ?? (remembers ? NO_MESSAGE_UNRECORDED : NO_MESSAGE) : null,
       remembers && !entry.rememberable && entry.forkable !== false ? `Revive can't remember it: ${entry.rememberWhy}.` : null,
@@ -578,7 +573,7 @@ export default class Revive extends View {
     // One entry per agent: true, false, or null when that agent isn't installed.
     const agents = Object.keys(AGENTS).filter((k) => s[k] !== null && s[k] !== undefined);
     const missing = [
-      ...agents.filter((k) => !s[k]).map((k) => (k === "pi" || k === "omp" ? `${AGENTS[k].name} extension missing` : k === "muse" ? `${AGENTS[k].name} plugin missing` : k === "grok" ? "Grok: Claude Code hooks missing" : `${AGENTS[k].name} hooks missing`)),
+      ...agents.filter((k) => !s[k]).map((k) => (k === "pi" || k === "omp" ? `${AGENTS[k].name} extension missing` : k === "muse" ? `${AGENTS[k].name} plugin missing` : `${AGENTS[k].name} hooks missing`)),
       ...(shells.length ? [] : ["shell block missing"]),
     ];
     if (!missing.length) {
@@ -615,7 +610,9 @@ export default class Revive extends View {
       .when(back.list.length > 0, (el) => el.child(this.cameBackStrip(t, back)))
       .when(Boolean(latest), (el) => el.child(this.updateStrip(t, latest)))
       .child(div().flex_none().h(1).bg(t.border))
-      .child(div().id("revive-scroll").when(listH !== null, (el) => el.max_h(listH)).overflow_y_scrollbar()
+      // overflow_y_scrollbar() wraps the area, so its max_h never bounded the part that scrolls:
+      // the area itself scrolls, with a Scrollbar laid over it that drives it by id.
+      .child(div().relative().min_h(0).flex_shrink(1).child(v_flex().id("revive-scroll").when(listH !== null, (el) => el.max_h(listH)).min_h(0).overflow_y_scroll()
         .when(nothing, (el) => el.child(this.emptyState(t)))
         .when(!nothing, (el) => el.child(v_flex().px(20).pt(2).pb(14)
           .child(section(t, "FOCUSED TERMINAL"))
@@ -624,6 +621,7 @@ export default class Revive extends View {
             .child(v_flex().gap(4).children(needs.map((e, i) => this.row(t, e, `n${i}`, continueCol)))))
           .when(rest.length > 0, (b) => b.child(section(t, "OTHER SESSIONS"))
             .child(v_flex().gap(2).children(rest.map((e, i) => this.row(t, e, `r${i}`, continueCol))))))))
+        .child(Scrollbar.vertical("revive-scroll").absolute().inset_0()))
       .when(Boolean(this.note), (el) => el.child(div().flex_none().mx(20).mb(12).px(10).py(8).rounded(8).text_size(11.5)
         .bg(alpha(this.note.level === "error" ? t.ansi1 : t.foreground, "14"))
         .text_color(this.note.level === "error" ? t.ansi1 : t.muted).child(this.note.text)))

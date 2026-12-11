@@ -21,9 +21,12 @@ Works with **Claude Code**, **Codex**, **Copilot CLI**, **Cursor**, **Droid**, *
 ![Revive](preview.png)
 
 > **Doesn't Herdr do this already?** The original `herdr` restores agent panes itself. The
-> Herdr desktop app and herdr-core don't yet: they will once agents can report how to resume
-> through OSC 7501 ([herdr-core#13](https://github.com/herdrdev/herdr-core/issues/13)).
-> Until then, Revive fills the gap.
+> Since [herdr-core 0.1.23](https://github.com/herdrdev/herdr-core/blob/v0.1.23/CHANGELOG.md),
+> the desktop app's kept terminals can also restore programs that report an OSC 7577
+> resume command (pi does). Revive leaves that startup to the core and restores agents
+> without that report through its hooks. It also provides the session dialog and forks.
+> Revive's **Auto** switch, `REVIVE_AUTO=0` and unattended flag filtering apply to
+> Revive's resumes; they do not change the core's independent restore behavior.
 
 ## Requirements
 
@@ -48,6 +51,12 @@ Works with **Claude Code**, **Codex**, **Copilot CLI**, **Cursor**, **Droid**, *
 
 What "experimental" means for each one is under [Limits](#limits).
 
+With **Herdr 0.1.19's WSL mode**, Node, the agents and their hook/shell configuration
+must be installed inside the selected Linux distribution. The mod stays in Herdr's
+Windows app folder; the dialog translates that path with `wslpath` before running the
+Linux engine. Run the engine's `install` there with its translated path to configure
+the Linux agents and zsh/bash, rather than the Windows PowerShell profile.
+
 ## Features
 
 - **Automatic resume.** After a reboot or a core restart, the pane's new shell resumes the
@@ -66,8 +75,8 @@ What "experimental" means for each one is under [Limits](#limits).
 - **Resume by hand.** An agent that died under a shell that survived it (a crash, a `kill`)
   is listed as *Interrupted*, with a **Resume** button. One whose resume failed is listed
   as *Resume failed*, with a retry.
-- **Already running.** A Claude Code or Grok session started before Revive was installed can be
-  remembered with **Remember** in the dialog, or all at once with `revive.mjs adopt` (see
+- **Already running.** A Claude Code, Codex or Grok session nobody recorded (started before Revive
+  was installed, or with its hooks off) can be remembered with **Remember** in the dialog, or all at once with `revive.mjs adopt` (see
   [Limits](#limits)).
 - **Per terminal.** Turn automatic resume off for one terminal in the dialog, or for a
   whole shell with `REVIVE_AUTO=0`.
@@ -222,12 +231,13 @@ Each agent is set up only when it looks installed:
 | Cursor | `sessionStart` and `sessionEnd` in `~/.cursor/hooks.json`. A `~/.cursor` folder alone doesn't count as installed, since the Cursor editor makes one and reads that `hooks.json` too. |
 | Copilot CLI | `SessionStart` and `SessionEnd` in a file of its own, `~/.copilot/hooks/herdr-revive.json` (Copilot reads every `*.json` there); `uninstall` deletes it. A `~/.copilot` folder alone doesn't count as installed, since the Copilot app and editors make one too. On Windows each entry also has a `powershell` command, the one Copilot runs there. |
 | Antigravity CLI | A `revive` group running `SessionStart` and `Stop` in `~/.gemini/config/hooks.json` (with 30 s timeout). Other groups in the file stay intact, and `~/.gemini` alone does not count without `agy`. |
+| Grok | The compatibility hooks in `~/.claude/settings.json` when the Grok CLI is installed. Claude Code shares this file unless it uses `CLAUDE_CONFIG_DIR`. |
 | Muse | A plugin bundle, `herdr-revive`, written into `mods/revive/muse-plugin/`, then `muse plugins install … --scope user` and `muse plugins approve herdr-revive`. Muse runs the hooks from a copy in its own cache with a reduced PATH, so the two hook scripts name the engine, node and `hc` by the full paths `install` found (falling back to PATH if node or `hc` has moved since). `install` notes which bundle it installed in `~/.local/state/herdr-revive/muse-plugin`: a bundle that changed (a new version, another engine path, another checkout's install since) replaces the plugin, and if Muse refuses the new one, the old one goes back. It loads only inside an hc terminal. `uninstall` runs `muse plugins remove herdr-revive --delete-data` and deletes the bundle. Muse loads it the next time a session starts. Not on Windows. |
 
 Droid's, Cursor's, Copilot CLI's and Antigravity CLI's hooks run `revive.mjs hook --agent droid|cursor|copilot|agy`.
 Muse's plugin runs `revive.mjs hook --agent muse`.
 
-Last, it says how many Claude Code and Grok sessions already running in your Herdr terminals
+Last, it says how many sessions already running in your Herdr terminals
 aren't remembered (the ones started before Revive was installed), and points to
 `revive.mjs adopt`. It never remembers them itself: install writes only its own files.
 `doctor` gives the same count as `unremembered`.
@@ -259,6 +269,11 @@ How it treats your files:
   as it is, and the rest is installed.
 - An extension already at pi's or omp's path (a copy your package manager placed, say) is
   left as it is, and `uninstall` takes out only the link `install` made.
+- A dangling extension symlink is left intact: its destination alone cannot prove
+  Revive made it. `install` reports the link and its recorded destination. Check that
+  destination; if it is a stale Revive link, remove only the symlink (not its destination)
+  and run `revive.mjs install` again. This also applies to links from older Revive installs
+  whose source folder moved or disappeared.
 - Running it again changes nothing, so it is also how you bring the hooks and the shell
   block up to date after updating Revive. The **Install** button in the dialog does the
   same.
@@ -267,7 +282,7 @@ How it treats your files:
 node ~/.config/herdr-app/mods/revive/revive.mjs install --zsh --bash   # both shells
 node ~/.config/herdr-app/mods/revive/revive.mjs install --pwsh --powershell   # Windows: both PowerShells
 node ~/.config/herdr-app/mods/revive/revive.mjs install --no-pi        # skip an agent: --no-codex, --no-pi, --no-omp, --no-droid, --no-cursor, --no-copilot, --no-agy, --no-muse
-node ~/.config/herdr-app/mods/revive/revive.mjs adopt --dry-run        # what adopt would remember of the Claude Code and Grok sessions already running
+node ~/.config/herdr-app/mods/revive/revive.mjs adopt --dry-run        # what adopt would remember of the sessions already running
 node ~/.config/herdr-app/mods/revive/revive.mjs adopt                  # remember them
 node ~/.config/herdr-app/mods/revive/revive.mjs uninstall              # take it all out
 node ~/.config/herdr-app/mods/revive/revive.mjs doctor                 # what is installed, and how many running sessions aren't remembered
@@ -321,7 +336,10 @@ changes nothing when they already are.
    terminal's program. Only the agent in the terminal's foreground is recorded (with any
    wrapper that launches it): a `claude -p` it runs as a tool is not.
 2. **Forget or keep.** When the session ends, `SessionEnd` tells why. You ended it: the
-   labels go. A signal ended it (reason `other`): the labels stay. `/clear` leaves them to
+   labels go. A signal ended it (reason `other`): the labels stay, unless whatever sent the
+   signal meant it and says so with `revive.mjs forget --session <id>` once the agent is
+   gone. Revive stores a forget marker for that session id. The next recorded session
+   replaces the record and removes the markers it sees. `/clear` leaves them to
    the new session, which records itself. Droid sends Claude Code's reasons. Cursor's
    `completed` and `user_close` forget the session; anything else (`aborted`, `error`, …)
    keeps it. Copilot CLI's `complete` (a `-p` run) forgets it, and its `user_exit` forgets
@@ -346,6 +364,7 @@ To look inside:
 ```sh
 hc get t3 --json | jq '.labels | with_entries(select(.key | startswith("revive.")))'
 hc label t3 revive.auto=off      # no automatic resume for t3
+node revive.mjs forget t3 --session <id>   # t3's session was ended on purpose: don't bring it back
 node revive.mjs restore t3 on    # omp only: come back with --restore (see pi and omp)
 REVIVE_DEBUG=1 zsh               # say why a shell did or didn't resume
 ```
@@ -359,11 +378,11 @@ REVIVE_DEBUG=1 zsh               # say why a shell did or didn't resume
   running one from the files its agent writes (Claude Code: `sessions/<pid>.json`; Droid:
   the newest `~/.factory/sessions/<folder, dashed>/<id>.jsonl` written since it started;
   Cursor: the newest `~/.cursor/chats/<md5 of the folder>/<id>/`; Copilot CLI: the
-  `~/.copilot/session-state/<id>/` holding an `inuse.<pid>.lock` for its process), so it can
-  be forked where the agent forks.
-  A running Claude Code session can be remembered with **Remember** in the dialog or with
-  `revive.mjs adopt`, once it has a message. So can a running Grok session, found by its
-  process in `~/.grok/active_sessions.json`. Any other agent comes back by itself only after it has been restarted once:
+  `~/.copilot/session-state/<id>/` holding an `inuse.<pid>.lock` for its process; Codex: see
+  [Codex](#codex)), so it can be forked where the agent forks.
+  A running Claude Code, Codex or Grok session can be remembered with **Remember** in the dialog
+  or with `revive.mjs adopt`. Grok is matched by its PID in `~/.grok/active_sessions.json`.
+  Any other agent comes back by itself only after it has been restarted once:
   Droid's and Cursor's newest file is a guess, good enough to show but not to keep.
 - An agent that died while its shell lived on is not resumed automatically, since nothing
   told the shell. Use **Resume** in the dialog.
@@ -390,6 +409,17 @@ shared background daemon, which Revive was not built for:
   warns that this can turn off features for other apps that share the daemon.
 - Codex fires `SessionStart` at a session's first message, so a session is recorded only
   from then.
+- A Codex session its hooks didn't record (started before Revive was installed, or with
+  `-c features.hooks=false`, as agents launching Codex in the background do to skip the
+  hook trust prompt) is found only when its first message was given on the command line
+  (`codex [options] "…"`): the one `~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl` (or under
+  `CODEX_HOME`) for its folder, started since its process, whose first message is that
+  prompt. Codex writes nothing that ties a session to its process, so anything less is not
+  found: a command line whose prompt can't be told for sure (a subcommand, `-i`, an option
+  Revive doesn't know), two such sessions with the same message in the same folder, or
+  another session started there at the same time that has no first message yet (found
+  once it has one). It is the session Codex started with: one switched to later (`/new`,
+  `/resume`) is not followed.
 
 ### pi and omp
 
@@ -416,6 +446,10 @@ flags, `--session`/`--fork` or how it ends on a signal.
 
 - omp's `session_shutdown` carries no reason. The extension tells a reboot, core restart
   or `kill` (SIGTERM, SIGHUP: kept) from `/exit`, Ctrl+C or Ctrl+D (forgotten).
+- An intentional exit is recorded locally before clearing the terminal's labels, so a
+  slow shutdown hook cannot bring the session back after a restart. Manually starting
+  or resuming that session in omp makes it eligible for recovery again. After updating
+  Revive, restart omp to load the updated extension.
 - `/new`, `/resume` and `/fork` inside omp report `session_switch`; the new session is
   recorded in place of the old one.
 - omp also reads `PI_CODING_AGENT_DIR`. Revive assumes that variable belongs to pi and
@@ -479,20 +513,17 @@ flags, `--session`/`--fork` or how it ends on a signal.
 
 ### Grok
 
-- Grok runs the hooks in `~/.claude/settings.json` (its Claude Code compatibility, on by
-  default), so the hooks `install` writes for Claude Code record Grok sessions too. Its hook
-  input names the session `sessionId`, beside Claude Code's `hook_event_name`. Without
-  `~/.claude`, or with `[compat.claude] hooks = false` in `~/.grok/config.toml`, Grok sessions
-  aren't recorded.
+- `install` writes Grok's Claude-compatible hooks to `~/.claude/settings.json`.
+  Grok reads that file even when Claude Code uses `CLAUDE_CONFIG_DIR`. The hook
+  input names the session `sessionId` alongside `hook_event_name`. The hooks
+  require Claude hook compatibility in Grok's configuration.
 - Grok runs those hooks only in a folder it trusts: a session in a folder you haven't trusted
   isn't recorded.
 - Its `SessionEnd` reasons aren't documented, so a session end is settled the way Muse's is:
   kept when the terminal goes too (a reboot, a core restart), forgotten when the shell outlives
   Grok (`/exit`, or Grok alone killed).
 - Checked by hand with grok 1.0.92 on macOS: recorded at start, kept after a hangup of Grok and
-  its shell, and resumed into the same conversation. Not yet checked: a real reboot.
-- A running Grok session started before Revive was installed is not found from its files. It
-  records itself at its next start.
+  its shell, and resumed into the same conversation, including after a reboot.
 
 ### Muse
 

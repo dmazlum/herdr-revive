@@ -49,6 +49,51 @@ function codexOneShot(args) {
   return false;
 }
 
+// The interactive CLI's options that take no value (codex 0.160 to 0.171).
+const CODEX_SWITCHES = new Set([
+  "--strict-config", "--oss", "--approve-for-me", "--dangerously-bypass-approvals-and-sandbox",
+  "--dangerously-bypass-hook-trust", "--worktree", "--search", "--no-alt-screen", "--no-daemon",
+  "--yolo", "--full-auto",
+]);
+// Its subcommands: a first word that is one of them is not a prompt.
+const CODEX_COMMANDS = new Set([
+  "agents", "exec", "e", "review", "login", "logout", "mcp", "mcp-server", "plugin", "app-server",
+  "remote-control", "app", "completion", "update", "doctor", "sandbox", "debug", "apply", "a",
+  "resume", "queue", "archive", "delete", "migrate-rollouts", "unarchive", "fork", "cloud",
+  "exec-server", "features", "help", "proto",
+]);
+
+/**
+ * The first message an interactive Codex was started with (`codex [OPTIONS]
+ * [PROMPT]`), or null when its command line has none or can't be read for
+ * sure: a subcommand (`resume`, `fork`, `exec`, …), an option Revive doesn't
+ * know (it may take a value), `-i` (it takes any number of files, the prompt
+ * among them), or more than one word left over. Option values are skipped, so
+ * a profile or model is never taken for the prompt.
+ */
+export function codexPrompt(argv = []) {
+  if (!Array.isArray(argv)) return null;
+  // `codex …`, or npm's launcher run by its interpreter: `node …/bin/codex.js …`.
+  let start = argsStart("codex", argv);
+  if (start === 1 && argv.length > 1 && INTERPRETERS.includes(base(argv[0]))) start = 2;
+  const args = argv.slice(start).map(String);
+  const words = [];
+  for (let i = 0; i < args.length; i++) {
+    const word = args[i];
+    if (word === "--") { words.push(...args.slice(i + 1)); break; }
+    if (!word.startsWith("-") || word === "-") { words.push(word); continue; }
+    if (word === "-i" || word === "--image" || word.startsWith("--image=") || /^-i./.test(word)) return null;
+    if (CODEX_SWITCHES.has(word)) continue;
+    if (CODEX_VALUE_FLAGS.has(word)) { i++; continue; }
+    // `--model=o3`, or a short option with its value attached (`-mo3`).
+    if (word.startsWith("--") && CODEX_VALUE_FLAGS.has(word.slice(0, word.indexOf("=")))) continue;
+    if (!word.startsWith("--") && word.length > 2 && CODEX_VALUE_FLAGS.has(word.slice(0, 2))) continue;
+    return null;
+  }
+  if (words.length !== 1 || CODEX_COMMANDS.has(words[0])) return null;
+  return words[0].trim() ? words[0] : null;
+}
+
 /**
  * The agents Revive can bring back, one entry each:
  * - `name`     what the person reads
@@ -444,7 +489,7 @@ export const AGENTS = {
     fork: (id, flags) => ["grok", ...flags, "--resume", id, "--fork-session"],
     end: () => "settle",
     env: ["GROK_HOME"],
-    oneShot: (args) => args.some((w) => w === "-p" || w === "--single" || w === "--prompt-file" || w === "--prompt-json" || w === "--output-format"),
+    oneShot: grokOneShot,
     carry: {
       "--always-approve": 0,
       "-m": 1,
@@ -452,7 +497,7 @@ export const AGENTS = {
       "--reasoning-effort": 1,
       "--permission-mode": 1,
       "--sandbox": NAME,
-      "--agent": AGENT_NAME,
+      // Grok can resolve even a bare agent name as a file in the resume folder.
     },
     unattended: {
       "--always-approve": true,
@@ -500,6 +545,45 @@ export const AGENTS = {
     unattended: { "--approval-mode": unless("untrusted", "on-request") },
   },
 };
+
+const GROK_BATCH_FLAGS = new Set(["--single", "--print", "--prompt-file", "--prompt-json", "--output-format"]);
+const GROK_VALUE_FLAGS = new Set([
+  "--model", "--reasoning-effort", "--effort", "--permission-mode", "--sandbox", "--agent",
+  "--session-id", "--load", "--cwd", "--worktree-ref", "--ref",
+  "--allow", "--allowedTools", "--deny", "--disallowedTools", "--tools", "--add-dir",
+  "--rules", "--append-system-prompt", "--system-prompt-override", "--system-prompt",
+  "--system-prompt-file", "--json-schema", "--debug-file", "--leader-socket",
+]);
+const GROK_OPTIONAL_VALUE_FLAGS = new Set(["--resume", "--worktree"]);
+
+/** Identify batch runs without interpreting an option's argument or the trailing prompt as a flag. */
+function grokOneShot(args) {
+  let sawPrompt = false;
+  for (let i = 0; i < args.length; i++) {
+    const word = args[i];
+    if (word === "--") break;
+    if (word.startsWith("--")) {
+      const [flag, value] = word.split("=", 2);
+      if (GROK_BATCH_FLAGS.has(flag)) return true;
+      if (value === undefined && args[i + 1] !== "--" &&
+          (GROK_VALUE_FLAGS.has(flag) || (GROK_OPTIONAL_VALUE_FLAGS.has(flag) && !args[i + 1]?.startsWith("-")))) i++;
+    } else if (word.startsWith("-") && word !== "-") {
+      // A short option taking a value consumes the rest of its group, if present.
+      const options = word.slice(1);
+      for (const [j, short] of [...options].entries()) {
+        if (short === "p") return true;
+        if (!"msrw".includes(short)) continue;
+        if (j === options.length - 1 && args[i + 1] !== "--" &&
+            ("ms".includes(short) || !args[i + 1]?.startsWith("-"))) i++;
+        break;
+      }
+    } else {
+      if (!sawPrompt && word === "agent") return true;
+      sawPrompt = true;
+    }
+  }
+  return false;
+}
 
 /** Muse's subcommands that run once and quit, with no session to resume (`muse resume` is not one). */
 const MUSE_COMMANDS = new Set(["exec", "config", "export", "trace", "model-profile", "skills", "voice", "plugins", "sandbox", "schema", "serve", "mxp", "attach", "acp", "session-message", "sessions", "mcp", "auth", "login", "logout", "usage", "init"]);
@@ -785,6 +869,18 @@ export const promptShell = (argv) => isShell(argv) && (["pwsh", "powershell", "c
     && (String(w).startsWith("--") ? w !== "--command" : !String(w).slice(1).includes("c"))));
 
 /**
+ * Core 0.1.23 loads a shell profile before its OSC 7577 resume helper. Do not
+ * prepare a second resume in that profile. `hc get` projects the normal shell;
+ * these are the real process arguments (ps may split the command on spaces).
+ */
+export function coreResumeShell(argv = []) {
+  if (!isShell(argv)) return false;
+  const line = argv.slice(1).join(" ");
+  return /(?:^|[\s"';&])__resume(?:[\s"';]|$)/.test(line)
+    && /resume-\d+-[0-9a-f]{32}\.json(?:[\s"';]|$)/.test(line);
+}
+
+/**
  * Whether a manual Resume may type into the foreground shell `fg` of a
  * terminal whose program is `terminalPid`: only a wrapper's idle child shell.
  * When the terminal's program is itself an interactive shell, any other shell
@@ -942,11 +1038,13 @@ export function needsOf(key, argv = [], env = {}) {
   return [...set, ...flags];
 }
 
-/** A terminal's labels as a record, or null when it carries no session. */
+const FORGOTTEN = "forgotten.";
+
+/** A terminal's labels as a record, or null when it carries no remembered session. */
 export function readRecord(labels) {
   const get = (k) => labels?.[PREFIX + k];
   const session = get("session");
-  if (!session) return null;
+  if (!session || get(FORGOTTEN + session) === "1") return null;
   const agent = AGENTS[get("agent")];
   const needs = new Set();
   let flags = [];
@@ -988,6 +1086,15 @@ export function readRecord(labels) {
 /** `k=v` arguments for `hc label`. A null or "" value removes that label. */
 export function labelArgs(fields) {
   return Object.entries(fields).map(([k, v]) => `${PREFIX}${k}=${v === null || v === undefined ? "" : v}`);
+}
+
+/** Mark only this session as forgotten, without modifying the terminal's current record. */
+export const forgetArgs = (session) => labelArgs({ [FORGOTTEN + session]: "1" });
+
+/** Remember a session and remove any forget markers already on the terminal. */
+export function recordArgs(fields, labels) {
+  const forgotten = Object.keys(labels ?? {}).filter((key) => key.startsWith(PREFIX + FORGOTTEN));
+  return [...labelArgs(fields), ...forgotten.map((key) => key + "=")];
 }
 
 /**

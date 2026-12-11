@@ -3,7 +3,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { agentKey, carriedFlags, attendedFlags, command, canFork, hookPayload, endAction, isOneShot } from "../mods/revive/lib/core.js";
+import { agentKey, carriedFlags, attendedFlags, command, canFork, hookPayload, endAction, isOneShot, readRecord } from "../mods/revive/lib/core.js";
 
 const ID = "5f1d6a52-8c39-4a0e-9b0d-2a7c1e9f0b11";
 
@@ -300,9 +300,9 @@ test("grok is known by its name as the first word or its report, never as an arg
   assert.equal(agentKey(null, ["grokker"]), null);
 });
 
-test("grok carries its model, effort, permission mode, sandbox and agent, and never a session id, folder or prompt file", () => {
-  assert.deepEqual(carriedFlags("grok", ["grok", "-m", "grok-4.7", "--reasoning-effort", "high", "--permission-mode", "plan", "--sandbox", "strict", "--agent", "reviewer", "-s", ID, "--add-dir", "/x", "--system-prompt-file", "/p", "fix it"]),
-    ["-m", "grok-4.7", "--reasoning-effort", "high", "--permission-mode", "plan", "--sandbox", "strict", "--agent", "reviewer"]);
+test("grok carries its model, effort, permission mode, sandbox, and never an agent definition, session id, folder or prompt file", () => {
+  assert.deepEqual(carriedFlags("grok", ["grok", "-m", "grok-4.7", "--reasoning-effort", "high", "--permission-mode", "plan", "--sandbox", "strict", "--agent", "reviewer.md", "-s", ID, "--add-dir", "/x", "--system-prompt-file", "/p", "fix it"]),
+    ["-m", "grok-4.7", "--reasoning-effort", "high", "--permission-mode", "plan", "--sandbox", "strict"]);
   assert.deepEqual(carriedFlags("grok", ["grok", "--sandbox", "../x"]), []);
 });
 
@@ -340,4 +340,31 @@ test("grok's hook input names the session sessionId beside Claude Code's event k
   assert.equal(p.session, ID);
   assert.equal(p.cwd, "/w");
   assert.equal(hookPayload({ hookEventName: "sessionStart", sessionId: ID }).session, null);
+});
+
+test("Grok drops relative agent definition names from stored flags", () => {
+  for (const name of ["reviewer", "reviewer.md"]) {
+    const rec = readRecord({
+      "revive.agent": "grok", "revive.session": ID,
+      "revive.flags": JSON.stringify(["--agent", name, "--model", "m1"]),
+    });
+    assert.deepEqual(rec.flags, ["--model", "m1"]);
+    assert.deepEqual(command(rec, "resume", { unattended: true }), ["grok", "--model", "m1", "--resume", ID]);
+  }
+});
+
+test("Grok recognizes attached batch options and respects other option values", () => {
+  for (const args of [
+    ["-pfix it"], ["-p=fix it"], ["-cpfix it"], ["--single=fix it"],
+    ["--print", "fix it"], ["--prompt-file=/p"], ["--prompt-json=[]"],
+    ["--output-format=json", "fix it"], ["--resume", "--print", "fix it"], ["agent", "--help"],
+  ]) {
+    assert.equal(isOneShot("grok", ["grok", ...args]), true, JSON.stringify(args));
+  }
+  for (const args of [
+    ["--", "--print"], ["--model=--single"], ["--rules", "--print"], ["-m", "-p"],
+    ["-m=map"], ["-smap"], ["--resume", "--", "-pfix it"],
+  ]) {
+    assert.equal(isOneShot("grok", ["grok", ...args]), false, JSON.stringify(args));
+  }
 });

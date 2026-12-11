@@ -18,7 +18,8 @@ real reboot yet.
    `global` themselves, and that a global key is taken from every terminal program.
 5. Tell the person what `install` changes and ask before running it:
    `node ~/.config/herdr-app/mods/revive/revive.mjs install`. It edits
-   `~/.claude/settings.json` (only if `~/.claude` exists), `~/.codex/hooks.json` (only if `~/.codex` exists), Droid's
+   Claude Code's `settings.json` if its config directory exists, and
+   `~/.claude/settings.json` for Grok if its CLI is installed. It also edits `~/.codex/hooks.json` (only if `~/.codex` exists), Droid's
    `~/.factory/hooks.json` if it exists, else `~/.factory/settings.json` (only if
    `~/.factory` exists and the `droid` CLI is on `PATH` or in `~/.local/bin`),
    `~/.cursor/hooks.json` (only if `cursor-agent` is on `PATH`, in `~/.local/bin`, or
@@ -42,7 +43,7 @@ real reboot yet.
    profile, tell the person; don't change the policy yourself.
 6. Run `node ~/.config/herdr-app/mods/revive/revive.mjs doctor` and report what it shows.
 7. New sessions are remembered from now on. Sessions already running are not: `install`
-   and `doctor` (`unremembered`) say how many Claude Code and Grok ones `adopt` could remember.
+   and `doctor` (`unremembered`) say how many sessions `adopt` could remember.
    If there are any, run `node ~/.config/herdr-app/mods/revive/revive.mjs adopt --dry-run`
    and show the person what it lists; `adopt` remembers them if they want. Any other
    agent comes back by itself only after it is restarted once.
@@ -188,6 +189,7 @@ latest release* when a newer release is out. To do it:
 | `mods/revive/lib/core.js` | Agents (the `AGENTS` table), flags, hook payloads, labels, states and the resume script: plain functions shared by the dialog and the engine |
 | `mods/revive/icons/*.svg` | The dialog's icons (logo, folder, fork, copy, alert, …): Lucide-style strokes in `currentColor` |
 | `mods/revive/lib/update.js` | Dialog only: the installed `VERSION` and the daily check for a newer release |
+| `mods/revive/lib/runtime.js` | Dialog only: engine execution and Windows-to-Linux path conversion in Herdr's WSL mode |
 | `mods/revive/lib/sessions.js` | Engine only: finding a running agent's session from the files it writes, for one nobody recorded, and the folder a Claude Code one started in |
 | `mods/revive/revive.mjs` | The engine, run with the person's Node: hooks, the shell check, list, resume, adopt, install |
 | `mods/revive/lib/extension.js` | Extensions only: what pi's and omp's extensions share (running `revive.mjs hook` one at a time, the SIGTERM/SIGHUP listener) |
@@ -238,7 +240,7 @@ One entry each in `AGENTS` (`lib/core.js`), one hook target in `HOOK_TARGETS`
 | Droid | `droid`; report `droid` | `droid … --resume <id>` | `droid … --fork <id>` | `~/.factory/hooks.json` (event map, no `hooks` wrapper) if it exists, else `hooks` in `~/.factory/settings.json`; command `… hook --agent droid` | `session_id` | `--auto`, `--use-spec`, `--disable-builtin-skills` (interactive flags only: `--skip-permissions-unsafe`, `-m` and the reasoning/tool flags are `droid exec` only, and interactive droid reads them as the prompt) |
 | Cursor | `cursor-agent`, or `agent`/`node`/`index.js` under a `cursor` or `cursor-agent` folder; report `cursor`, `cursor-agent` | `cursor-agent … --resume <id>` | none | `~/.cursor/hooks.json`: `{"version": 1, "hooks": {"sessionStart": [{"command": …}], "sessionEnd": […]}}`, no timeout; command `… hook --agent cursor` | `conversation_id`; folder from `workspace_roots[0]` | `-f`/`--force`, `--yolo`, `--model` (it has no `-m`), `--sandbox`, `--mode`, `--plan` |
 | Copilot CLI | `copilot` as the first word, or the second after `node`/`bun`/`deno` (never `gh copilot`); report `copilot` | `copilot … --resume <id>` | none (`/fork` inside only) | its own file `~/.copilot/hooks/herdr-revive.json` (`$COPILOT_HOME/hooks/`): `{"version": 1, "hooks": {"SessionStart": [{"type": "command", "bash": …, "timeoutSec": 10}], "SessionEnd": […]}}`, deleted whole on uninstall; command `… hook --agent copilot` | `session_id` | `--model`, `--mode`, `--plan`, `--autopilot`, `--reasoning-effort`, `--max-autopilot-continues`, `--agent` (a name only), `--allow-all`/`--yolo`, `--allow-all-tools`, `--allow-all-paths`, `--allow-all-urls`, `--allow-tool`, `--deny-tool`, `--allow-url`, `--deny-url`, `--available-tools`, `--excluded-tools`, `--no-ask-user`, `--experimental`, `--no-experimental`, `--disable-builtin-mcps`, `--disable-mcp-server`, `--no-custom-instructions`, `--disallow-temp-dir`, `--screen-reader`, `--plain-diff`, `--no-mouse` |
-| Grok | `grok` as the first word only; report `grok` | `grok … --resume <id>` | `grok … --resume <id> --fork-session` | none of its own: Grok runs Claude Code's hooks from `~/.claude/settings.json` | `sessionId` (read only beside `hook_event_name`) | `-m`, `--model`, `--reasoning-effort`, `--permission-mode`, `--sandbox`, `--agent`, `--always-approve` |
+| Grok | `grok` as the first word only; report `grok` | `grok … --resume <id>` | `grok … --resume <id> --fork-session` | `~/.claude/settings.json` (Claude compatibility) | `sessionId` (read only beside `hook_event_name`) | `-m`, `--model`, `--reasoning-effort`, `--permission-mode`, `--sandbox`, `--always-approve` |
 | Muse | `muse`, or the versioned binary it execs (`muse-bin-<version>`), as the first word only; report `muse` | `muse … resume <id>` | none | a plugin bundle written to `mods/revive/muse-plugin/` and installed with `muse plugins install … --scope user`, then `muse plugins approve herdr-revive`; each hook a script of its own (Muse refuses two hooks with one source); command `… hook --agent muse`; loads only when `HC_TERMINAL_ID` is set | `session_id`; terminal found from the process tree (no `HC_TERMINAL_ID` in its hooks) | `--model`, `--reasoning-effort`, `--effort`, `--approval-mode` |
 
 Everything else on the command line is left behind: a first prompt, `--resume` itself,
@@ -293,8 +295,8 @@ A running agent nobody recorded is found from its files: Claude Code by
 Cursor by the newest `<id>/` (folder or its `store.db`) in `~/.cursor/chats/<md5 of the
 cwd>/` written since then; Copilot CLI by the `~/.copilot/session-state/<id>/` that holds
 `inuse.<its pid>.lock`; Grok by the entry for its pid in `~/.grok/active_sessions.json`
-(`GROK_HOME`). Codex, pi, omp and Muse: not found (`muse sessions --json` lists no process ids). `adopt` records a Claude Code or Grok one
-from the same file (see *Rules*); the others are only shown.
+(`GROK_HOME`). Codex is matched by its initial prompt on the command line.
+`adopt` can record a Claude Code, Codex or Grok session (see *Rules*).
 
 Checked by hand with droid 1.1.0 and cursor-agent 2026.10.22 on macOS: Droid reports
 `droid` to Herdr; its SessionStart hook records the session and its flags; `droid --auto
@@ -402,10 +404,9 @@ Not checked yet: a real reboot with a Muse session open.
   list; the folder it started in, from its transcript, which must pass the check above. A
   label is only asked whether a record exists: nothing in one can make adopt write
   anything, it grants nothing new, and what it writes is read back like a hook's record.
-- `adopt` records Claude Code and Grok only (Grok's id from the `active_sessions.json`
-  entry for its process, its folder the one it runs in). Droid's and Cursor's session is the newest file in
-  their folder's store, a guess good enough to show but not to keep; Codex, pi and omp
-  aren't found at all.
+- For Grok, `adopt` gets the session id from the `active_sessions.json` entry for its
+  process and uses the running process's folder. For Codex, it matches the initial prompt on
+  the command line. Droid's and Cursor's newest session files are used only for display.
 - `adopt` skips a terminal with a record, another machine's, a one-shot run, a session it
   can't find, one already on record in another terminal or found in two (it would come
   back in two panes), and one whose folder it can't tell or that fails the check.
@@ -476,6 +477,14 @@ Not checked yet: a real reboot with a Muse session open.
   dialog's **Remember** runs `adopt T`, which checks everything again.
 - `check` marks the terminal (`shell`, `since`, `resumed`) before printing, so a second
   shell can't resume the same session again.
+- Core 0.1.23 loads shell profiles before its OSC 7577 `hc __resume` helper. `check`
+  reads the shell's real process argv (`hc get` projects its ordinary shell) and leaves
+  that startup and the labels alone. This prevents a second resume, including one
+  launched synchronously by a PowerShell profile. Revive's Auto and flag filtering
+  control its own resumes, not core's native restore.
+- In Herdr 0.1.19 WSL mode, `exec` runs in Linux while `appHome()` stays on Windows.
+  The dialog resolves its engine path with `wslpath -u` before invoking Node. Copied
+  commands use POSIX syntax; installation configures the guest's agents and shell.
 - The shell block runs what `check` printed at the first prompt (zsh: a one-time `precmd`
   hook; bash: `PROMPT_COMMAND`), not while the rc files run. The resume runs with its
   input and output on the terminal's own device (`/dev/$(ps -o tty= -p $$)`), never
