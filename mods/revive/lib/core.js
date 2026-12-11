@@ -968,11 +968,13 @@ export function needsOf(key, argv = [], env = {}) {
   return [...set, ...flags];
 }
 
-/** A terminal's labels as a record, or null when it carries no session. */
+const FORGOTTEN = "forgotten.";
+
+/** A terminal's labels as a record, or null when it carries no remembered session. */
 export function readRecord(labels) {
   const get = (k) => labels?.[PREFIX + k];
   const session = get("session");
-  if (!session) return null;
+  if (!session || get(FORGOTTEN + session) === "1") return null;
   const agent = AGENTS[get("agent")];
   const needs = new Set();
   let flags = [];
@@ -1014,6 +1016,15 @@ export function readRecord(labels) {
 /** `k=v` arguments for `hc label`. A null or "" value removes that label. */
 export function labelArgs(fields) {
   return Object.entries(fields).map(([k, v]) => `${PREFIX}${k}=${v === null || v === undefined ? "" : v}`);
+}
+
+/** Mark only this session as forgotten, without modifying the terminal's current record. */
+export const forgetArgs = (session) => labelArgs({ [FORGOTTEN + session]: "1" });
+
+/** Remember a session and remove any forget markers already on the terminal. */
+export function recordArgs(fields, labels) {
+  const forgotten = Object.keys(labels ?? {}).filter((key) => key.startsWith(PREFIX + FORGOTTEN));
+  return [...labelArgs(fields), ...forgotten.map((key) => key + "=")];
 }
 
 /**

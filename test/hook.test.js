@@ -293,6 +293,17 @@ test("a new session starts without a resumed mark", POSIX_HARNESS, () => {
   assert.equal(got["revive.resumed"], "");
 });
 
+test("starting a forgotten session again remembers it and removes the forget markers", POSIX_HARNESS, () => {
+  const marker = `revive.forgotten.${ID}`;
+  const olderMarker = "revive.forgotten.aaaaaaaa-0000-0000-0000-000000000000";
+  const { run, calls, set } = setup({ labels: { ...remembered, [marker]: "1", [olderMarker]: "1" } });
+  run(start);
+  const got = set(calls());
+  assert.equal(got["revive.session"], ID);
+  assert.equal(got[marker], "");
+  assert.equal(got[olderMarker], "");
+});
+
 test("a transcript is looked for in the engine's own config folder, never a record's", () => {
   const work = mkdtempSync(join(tmpdir(), "revive-config-"));
   mkdirSync(join(work, "projects", "-w"), { recursive: true });

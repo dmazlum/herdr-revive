@@ -333,7 +333,10 @@ changes nothing when they already are.
    terminal's program. Only the agent in the terminal's foreground is recorded (with any
    wrapper that launches it): a `claude -p` it runs as a tool is not.
 2. **Forget or keep.** When the session ends, `SessionEnd` tells why. You ended it: the
-   labels go. A signal ended it (reason `other`): the labels stay. `/clear` leaves them to
+   labels go. A signal ended it (reason `other`): the labels stay, unless whatever sent the
+   signal meant it and says so with `revive.mjs forget --session <id>` once the agent is
+   gone. Revive stores a forget marker for that session id. The next recorded session
+   replaces the record and removes the markers it sees. `/clear` leaves them to
    the new session, which records itself. Droid sends Claude Code's reasons. Cursor's
    `completed` and `user_close` forget the session; anything else (`aborted`, `error`, …)
    keeps it. Copilot CLI's `complete` (a `-p` run) forgets it, and its `user_exit` forgets
@@ -358,6 +361,7 @@ To look inside:
 ```sh
 hc get t3 --json | jq '.labels | with_entries(select(.key | startswith("revive.")))'
 hc label t3 revive.auto=off      # no automatic resume for t3
+node revive.mjs forget t3 --session <id>   # t3's session was ended on purpose: don't bring it back
 node revive.mjs restore t3 on    # omp only: come back with --restore (see pi and omp)
 REVIVE_DEBUG=1 zsh               # say why a shell did or didn't resume
 ```

@@ -11,6 +11,9 @@
 //   revive.mjs failed             the resume printed by `check` gave up at once
 //   revive.mjs list [--focus T]   every remembered session, as JSON, for the dialog
 //   revive.mjs resume T           resume T's session in T's shell
+//   revive.mjs forget [T] --session S
+//                                 S, on record in T (this terminal by default),
+//                                 was ended on purpose by a signal: forget it
 //   revive.mjs auto T on|off      allow or stop automatic resume for T
 //   revive.mjs restore T on|off   omp only: resume T's session with --restore, which goes
 //                                 on with its unfinished turn, or with --resume (the default)
@@ -33,7 +36,7 @@ import { delimiter, dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import {
-  AGENTS, agentKey, carriedFlags, safeFlags, hookOwner, hookPayload, endAction, isOneShot, readRecord, labelArgs, clearArgs, resumedArgs,
+  AGENTS, agentKey, carriedFlags, safeFlags, hookOwner, hookPayload, endAction, isOneShot, readRecord, labelArgs, clearArgs, resumedArgs, forgetArgs, recordArgs,
   stateOf, shouldResume, ownShell, promptShell, coreResumeShell, idleWrappedShell, resumeScript, resumeLine, shQuote, shJoin, validId, needsOf, shortId, needsHint, unresumable,
   isPowerShell, resumeScriptPwsh, notResumingLine, parseWinProcesses, psQuote, canRestore,
 } from "./lib/core.js";
@@ -279,7 +282,7 @@ async function hook(args = []) {
     // a known one whose transcript can't be read keeps the folder on record.
     const started = key !== "claude" ? null
       : claudeStartFolder({ dirs: agentDirs(process.env), session, cwd: payload.cwd || null }).cwd || (same ? rec.cwd : null);
-    await label(t, labelArgs({
+    await label(t, recordArgs({
       agent: key,
       session,
       cwd: started || payload.cwd || terminal.foreground?.cwd || terminal.cwd || "",
@@ -296,7 +299,7 @@ async function hook(args = []) {
       // The same session starting again (a resume, a compaction) keeps its
       // "resumed" mark; a new one starts without.
       resumed: same ? rec.resumed : null,
-    }));
+    }, terminal.labels));
     // agy has no SessionEnd: a detached waiter settles the record when agy exits.
     if (key === "agy") watchLater(t, terminal.pid, session, owner.agent ?? target);
     return;
@@ -748,6 +751,31 @@ async function resume(args) {
   await hc(["send", t, line], env, { timeout: 90_000 });
 }
 
+/**
+ * Claude Code reports a SIGTERM as SessionEnd "other", which the hook keeps as
+ * a crash worth bringing back. A tool that ends its agent that way on purpose
+ * (an "eject" that kills the session and leaves its shell) says so here, or
+ * the next restart resumes a session the person was done with. Only S goes: a
+ * session started in T since then keeps its record.
+ */
+async function forget(args) {
+  const t = args[0] && !args[0].startsWith("--") ? args[0] : process.env.HC_TERMINAL_ID;
+  const i = args.indexOf("--session");
+  const session = i >= 0 ? args[i + 1] : null;
+  if (!t || !validId(session)) throw new Error("usage: revive.mjs forget [T] --session S");
+  // With no core, there is no label to clear, and `hc` would start a new core:
+  // without HC_TERMINAL_SOCKET, the default one it talks to.
+  if (!(await coreUp(process.env.HC_TERMINAL_SOCKET || defaultSocket()))) return;
+  const terminal = await getTerminal(t);
+  // Skip a still-running agent. The terminal's last report can outlive that agent,
+  // so use the foreground process's own command line.
+  const fg = terminal.foreground;
+  if (fg?.pid && agentKey(null, fg.argv ?? []) && alive(fg.pid)) return;
+  // A new session can be recorded after this read. Mark only the matching id,
+  // so this write cannot erase the new record.
+  if (readRecord(terminal.labels)?.session === session) await label(t, forgetArgs(session));
+}
+
 async function auto(args) {
   const [t, value] = args;
   await label(t, labelArgs({ auto: value === "off" ? "off" : null }));
@@ -847,7 +875,12 @@ async function adoptRunning({ only = null, dry = false } = {}) {
   for (const t of local) {
     const plan = adoption(t, procs);
     if (t.address === only && !plan) throw new Error(readRecord(t.labels) ? `${only} already has a remembered session.` : `No agent session in ${only}.`);
-    if (plan) plans.push({ address: t.address, where: t.labels?.where ?? null, ...plan });
+    if (plan) plans.push({
+      address: t.address,
+      where: t.labels?.where ?? null,
+      ...plan,
+      args: plan.fields ? recordArgs(plan.fields, t.labels) : [],
+    });
   }
   const taken = new Set(all.map((t) => readRecord(t.labels)?.session).filter(Boolean));
   const seen = new Map();
@@ -859,7 +892,7 @@ async function adoptRunning({ only = null, dry = false } = {}) {
       : seen.get(r.session) > 1 ? "another terminal holds the same session" : undefined;
     if (r.why) { delete r.fields; continue; }
     if (dry) continue;
-    try { await label(r.address, labelArgs(r.fields)); }
+    try { await label(r.address, r.args); }
     catch (err) { r.why = `hc label failed: ${String(err?.stderr || err?.message || err).trim()}`; r.failed = true; delete r.fields; }
   }
   if (only && results[0]?.why) throw new Error(`Won't remember ${AGENTS[results[0].agent].name} in ${only}: ${results[0].why}.`);
@@ -877,7 +910,7 @@ function adoptReport(results, { dry = false } = {}) {
     lines.push(`${dry ? "Would remember" : "Remembered"} ${done.length} running session${done.length === 1 ? "" : "s"}:`);
     for (const r of done) {
       lines.push(`  ${at(r)}  ${AGENTS[r.agent].name} ${shortId(r.session)}  ${tilde(r.fields.cwd)}`);
-      if (dry) lines.push(`    ${shJoin([hcBin(), "label", r.address, ...labelArgs(r.fields)])}`);
+      if (dry) lines.push(`    ${shJoin([hcBin(), "label", r.address, ...r.args])}`);
     }
   }
   if (left.length) lines.push("Not remembered:", ...left.map((r) => `  ${at(r)}  ${AGENTS[r.agent].name}: ${r.why}`));
@@ -1707,6 +1740,7 @@ const COMMANDS = {
   failed: { run: failed, quiet: true },
   list: { run: list },
   resume: { run: resume },
+  forget: { run: forget },
   auto: { run: auto },
   restore: { run: restore },
   adopt: { run: adopt },
