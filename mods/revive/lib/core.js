@@ -502,6 +502,8 @@ export const AGENTS = {
     unattended: {
       "--always-approve": true,
       "--permission-mode": unless("default", "plan", "dontAsk"),
+      // Keep only the most restrictive built-in; custom names can select project profiles.
+      "--sandbox": unless("strict"),
     },
   },
   // Muse, checked against muse 1.4.24 on macOS: its hooks come from a plugin

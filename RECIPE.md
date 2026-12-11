@@ -267,7 +267,7 @@ can write, and they come back unattended after a reboot.
   - omp: `--auto-approve`, `--plan-yolo`, `--approval-mode` (any value)
   - Droid: `--auto`
   - pi: `-a`/`--approve`
-  - Grok: `--always-approve`, `--permission-mode` other than `default`, `plan` or `dontAsk`
+  - Grok: `--always-approve`, `--permission-mode` other than `default`, `plan` or `dontAsk`, `--sandbox` other than `strict`
   - Muse: `--approval-mode` other than `untrusted` or `on-request`
 - Value flags that pick something by name take a plain name only, never a path: Codex's
   and omp's `--profile`, Claude Code's `--agent` (an agent definition, `plugin:name`

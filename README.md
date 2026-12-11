@@ -109,7 +109,7 @@ only in a resume you start from the dialog:
 | Antigravity CLI | `--dangerously-skip-permissions`, `--mode` other than `plan` |
 | omp | `--auto-approve`, `--plan-yolo`, `--approval-mode` |
 | Droid | `--auto` |
-| Grok | `--always-approve`, `--permission-mode` other than `default`, `plan` or `dontAsk` |
+| Grok | `--always-approve`, `--permission-mode` other than `default`, `plan` or `dontAsk`, `--sandbox` other than `strict` |
 | Muse | `--approval-mode` other than `untrusted` or `on-request` |
 | pi | `-a`/`--approve` |
 

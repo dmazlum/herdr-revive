@@ -368,3 +368,15 @@ test("Grok recognizes attached batch options and respects other option values", 
     assert.equal(isOneShot("grok", ["grok", ...args]), false, JSON.stringify(args));
   }
 });
+
+test("Grok's unattended resume only carries its strict sandbox profile", () => {
+  for (const profile of ["off", "devbox", "project", "strict"]) {
+    const rec = readRecord({
+      "revive.agent": "grok", "revive.session": ID,
+      "revive.flags": JSON.stringify(["--sandbox", profile]),
+    });
+    assert.deepEqual(command(rec), ["grok", "--sandbox", profile, "--resume", ID]);
+    assert.deepEqual(command(rec, "resume", { unattended: true }),
+      profile === "strict" ? ["grok", "--sandbox", "strict", "--resume", ID] : ["grok", "--resume", ID]);
+  }
+});
