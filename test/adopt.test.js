@@ -294,7 +294,7 @@ test("adopt leaves Droid alone even when the dialog finds its session", POSIX_HA
   assert.equal(r.status, 0, r.stderr);
   assert.deepEqual(w.calls(), []);
   assert.equal(w.labelsOf(t)["revive.session"], undefined);
-  assert.match(r.stdout, /t1 {2}Droid: only a running Claude Code or Codex session can be remembered/);
+  assert.match(r.stdout, /t1 {2}Droid: only a running Claude Code, Codex or Grok session can be remembered/);
 });
 
 test("a session found under this process's CLAUDE_CONFIG_DIR records that it needs it, by name", POSIX_HARNESS, () => {
@@ -443,4 +443,20 @@ test("install doesn't ask hc while the terminal's core is down, and installs wit
   assert.equal(none.status, 0);
   assert.match(none.stdout, /Nothing to change/);
   assert.equal(none.stderr, `Couldn't count the running sessions Revive doesn't remember: ${join(w.root, "no-such-hc")} isn't on PATH. revive.mjs adopt --dry-run lists them.\n`);
+});
+
+test("adopt remembers a running Grok session from active_sessions.json, with its flags", POSIX_HARNESS, () => {
+  const w = world();
+  const cwd = w.folder("grokwork");
+  const t = w.terminal({ argv: ["grok", "-m", "grok-4.7", "--add-dir", "/x"], cwd });
+  const fg = JSON.parse(readFileSync(join(w.root, "terminals.json"), "utf8")).find((x) => x.address === t).foreground.pid;
+  mkdirSync(join(w.home, ".grok"), { recursive: true });
+  writeFileSync(join(w.home, ".grok", "active_sessions.json"), JSON.stringify([{ session_id: A, pid: fg, cwd }]));
+  const r = w.run(["adopt"]);
+  assert.equal(r.status, 0, r.stderr);
+  const rec = readRecord(w.labelsOf(t));
+  assert.equal(rec.agent, "grok");
+  assert.equal(rec.session, A);
+  assert.equal(rec.cwd, cwd);
+  assert.deepEqual(rec.flags, ["-m", "grok-4.7"]);
 });

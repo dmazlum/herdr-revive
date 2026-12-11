@@ -493,7 +493,9 @@ export default class Revive extends View {
         ? "Revive has no record of this session, so it can't be brought back. Copilot CLI records it at its first message."
         : entry.live === "agy"
           ? "Revive has no record of this session, so it can't be brought back. Antigravity CLI records it at its first message."
-          : "Revive has no record of this session, so it can't be forked or brought back. It is recorded when it starts once Revive is installed.";
+          : entry.live === "grok"
+            ? "Revive has no record of this session, so it can't be brought back. Grok records it when it starts, through Claude Code's hooks, in a folder it trusts."
+            : "Revive has no record of this session, so it can't be forked or brought back. It is recorded when it starts once Revive is installed.";
     return v_flex().gap(12).p(16).rounded(12).bg(t.raised).border_1().border_color(t.border)
       .child(h_flex().gap(12).items_start()
         .child(this.agentTile(t, entry.live, 38))

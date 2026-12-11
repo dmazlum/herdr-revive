@@ -832,3 +832,33 @@ test("agy hooks install into ~/.gemini/config/hooks.json, respect --no-agy, and 
   assert.ok(!existsSync(join(noCli.home, ".gemini", "config", "hooks.json")));
   assert.equal(JSON.parse(noCli.run("doctor")).agy, null);
 });
+
+test("Grok's compatibility hooks use the home settings even with a Claude config override", POSIX_HARNESS, () => {
+  const home = mkdtempSync(join(tmpdir(), "revive-grok-"));
+  const claude = join(home, "claude-override");
+  const bin = join(home, ".local", "bin");
+  mkdirSync(claude);
+  mkdirSync(bin, { recursive: true });
+  const grok = join(bin, "grok");
+  writeFileSync(grok, "#!/bin/sh\n", { mode: 0o755 });
+  const override = join(claude, "settings.json");
+  const settings = join(home, ".claude", "settings.json");
+  writeFileSync(override, JSON.stringify(withHooks({ theme: "dark" })));
+  const env = { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: claude };
+  const run = (...args) => execFileSync(process.execPath, [ENGINE, ...args], { encoding: "utf8", env });
+
+  assert.equal(JSON.parse(run("doctor")).claude, true);
+  assert.equal(JSON.parse(run("doctor")).grok, false);
+  run("install", "--no-shell");
+  for (const file of [settings, override]) {
+    const doc = JSON.parse(readFileSync(file, "utf8"));
+    assert.ok(hasHooks(doc));
+    assert.equal(doc.hooks.SessionStart.length, 1);
+  }
+  assert.equal(JSON.parse(run("doctor")).grok, true);
+  assert.match(run("install", "--no-shell"), /^Nothing to change\./);
+  rmSync(grok);
+  run("uninstall", "--no-shell");
+  assert.deepEqual(JSON.parse(readFileSync(settings, "utf8")), {});
+  assert.deepEqual(JSON.parse(readFileSync(override, "utf8")), { theme: "dark" });
+});

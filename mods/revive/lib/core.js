@@ -474,6 +474,38 @@ export const AGENTS = {
       "--mode": unless("plan"),
     },
   },
+  // Grok CLI, checked against grok 1.0.92 on macOS. It runs the
+  // hooks in ~/.claude/settings.json (Claude Code compatibility, after folder
+  // trust), so the hook Revive installs for Claude Code records it too; its
+  // input names the session `sessionId`. `--resume <id>` reuses the session id,
+  // `--fork-session` copies it. Its SessionEnd reasons aren't documented, so
+  // they are settled by whether the terminal outlived Grok, as for Muse.
+  grok: {
+    name: "Grok",
+    bin: "grok",
+    apps: ["grok"],
+    argv0Only: true,
+    resume: (id, flags) => ["grok", ...flags, "--resume", id],
+    fork: (id, flags) => ["grok", ...flags, "--resume", id, "--fork-session"],
+    end: () => "settle",
+    env: ["GROK_HOME"],
+    oneShot: grokOneShot,
+    carry: {
+      "--always-approve": 0,
+      "-m": 1,
+      "--model": 1,
+      "--reasoning-effort": 1,
+      "--permission-mode": 1,
+      "--sandbox": NAME,
+      // Grok can resolve even a bare agent name as a file in the resume folder.
+    },
+    unattended: {
+      "--always-approve": true,
+      "--permission-mode": unless("default", "plan", "dontAsk"),
+      // Keep only the most restrictive built-in; custom names can select project profiles.
+      "--sandbox": unless("strict"),
+    },
+  },
   // Muse, checked against muse 1.4.24 on macOS: its hooks come from a plugin
   // bundle (see revive.mjs), and get Claude Code's input. SessionStart fires
   // at a session's first answer (source "startup") and at the first message
@@ -515,6 +547,45 @@ export const AGENTS = {
     unattended: { "--approval-mode": unless("untrusted", "on-request") },
   },
 };
+
+const GROK_BATCH_FLAGS = new Set(["--single", "--print", "--prompt-file", "--prompt-json", "--output-format"]);
+const GROK_VALUE_FLAGS = new Set([
+  "--model", "--reasoning-effort", "--effort", "--permission-mode", "--sandbox", "--agent",
+  "--session-id", "--load", "--cwd", "--worktree-ref", "--ref",
+  "--allow", "--allowedTools", "--deny", "--disallowedTools", "--tools", "--add-dir",
+  "--rules", "--append-system-prompt", "--system-prompt-override", "--system-prompt",
+  "--system-prompt-file", "--json-schema", "--debug-file", "--leader-socket",
+]);
+const GROK_OPTIONAL_VALUE_FLAGS = new Set(["--resume", "--worktree"]);
+
+/** Identify batch runs without interpreting an option's argument or the trailing prompt as a flag. */
+function grokOneShot(args) {
+  let sawPrompt = false;
+  for (let i = 0; i < args.length; i++) {
+    const word = args[i];
+    if (word === "--") break;
+    if (word.startsWith("--")) {
+      const [flag, value] = word.split("=", 2);
+      if (GROK_BATCH_FLAGS.has(flag)) return true;
+      if (value === undefined && args[i + 1] !== "--" &&
+          (GROK_VALUE_FLAGS.has(flag) || (GROK_OPTIONAL_VALUE_FLAGS.has(flag) && !args[i + 1]?.startsWith("-")))) i++;
+    } else if (word.startsWith("-") && word !== "-") {
+      // A short option taking a value consumes the rest of its group, if present.
+      const options = word.slice(1);
+      for (const [j, short] of [...options].entries()) {
+        if (short === "p") return true;
+        if (!"msrw".includes(short)) continue;
+        if (j === options.length - 1 && args[i + 1] !== "--" &&
+            ("ms".includes(short) || !args[i + 1]?.startsWith("-"))) i++;
+        break;
+      }
+    } else {
+      if (!sawPrompt && word === "agent") return true;
+      sawPrompt = true;
+    }
+  }
+  return false;
+}
 
 /** Muse's subcommands that run once and quit, with no session to resume (`muse resume` is not one). */
 const MUSE_COMMANDS = new Set(["exec", "config", "export", "trace", "model-profile", "skills", "voice", "plugins", "sandbox", "schema", "serve", "mxp", "attach", "acp", "session-message", "sessions", "mcp", "auth", "login", "logout", "usage", "init"]);
@@ -604,7 +675,8 @@ export function hookPayload(payload) {
   const transcript = p.transcript_path ?? p.transcriptPath;
   return {
     event: name ? name[0].toUpperCase() + name.slice(1) : null,
-    session: p.session_id ?? p.conversation_id ?? p.conversationId ?? null,
+    // Grok sends `sessionId` beside Claude Code's `hook_event_name`; Copilot's camelCase hooks have no such key and stay unread.
+    session: p.session_id ?? (p.hook_event_name ? p.sessionId : undefined) ?? p.conversation_id ?? p.conversationId ?? null,
     cwd: p.cwd || roots[0] || null,
     reason: p.reason ?? null,
     transcript: typeof transcript === "string" ? transcript : null,

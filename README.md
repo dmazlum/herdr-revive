@@ -16,7 +16,7 @@ conversation, the same model and flags. There's nothing to type and nothing runn
 background. While an agent is live, one key forks its conversation into a new pane beside
 it.
 
-Works with **Claude Code**, **Codex**, **Copilot CLI**, **Cursor**, **Droid**, **Antigravity CLI**, **Muse**, **pi** and **omp**.
+Works with **Claude Code**, **Codex**, **Copilot CLI**, **Cursor**, **Droid**, **Antigravity CLI**, **Grok**, **Muse**, **pi** and **omp**.
 
 ![Revive](preview.png)
 
@@ -46,6 +46,7 @@ Works with **Claude Code**, **Codex**, **Copilot CLI**, **Cursor**, **Droid**, *
 | [Cursor CLI](https://cursor.com/docs/cli/overview) (`cursor-agent`) | experimental | `cursor-agent --resume <id>` | no fork | hooks |
 | [GitHub Copilot CLI](https://github.com/github/copilot-cli) (`copilot`) | experimental (tested with copilot 1.0.109 and 1.0.111) | `copilot --resume <id>` | no fork (use `/fork` inside) | hooks |
 | Antigravity CLI (`agy`) | experimental (tested with agy 1.5.13 on Windows) | `agy --conversation <id>` | no fork | hooks |
+| Grok CLI (`grok`) | experimental (tested with grok 1.0.92 on macOS) | `grok --resume <id>` | `grok --resume <id> --fork-session` | Claude Code's hooks |
 | Muse (`muse`) | experimental (tested with muse 1.4.24 on macOS; not on Windows) | `muse resume <id>` | no fork | plugin |
 
 What "experimental" means for each one is under [Limits](#limits).
@@ -74,7 +75,7 @@ the Linux agents and zsh/bash, rather than the Windows PowerShell profile.
 - **Resume by hand.** An agent that died under a shell that survived it (a crash, a `kill`)
   is listed as *Interrupted*, with a **Resume** button. One whose resume failed is listed
   as *Resume failed*, with a retry.
-- **Already running.** A Claude Code or Codex session nobody recorded (started before Revive
+- **Already running.** A Claude Code, Codex or Grok session nobody recorded (started before Revive
   was installed, or with its hooks off) can be remembered with **Remember** in the dialog, or all at once with `revive.mjs adopt` (see
   [Limits](#limits)).
 - **Per terminal.** Turn automatic resume off for one terminal in the dialog, or for a
@@ -108,6 +109,7 @@ only in a resume you start from the dialog:
 | Antigravity CLI | `--dangerously-skip-permissions`, `--mode` other than `plan` |
 | omp | `--auto-approve`, `--plan-yolo`, `--approval-mode` |
 | Droid | `--auto` |
+| Grok | `--always-approve`, `--permission-mode` other than `default`, `plan` or `dontAsk`, `--sandbox` other than `strict` |
 | Muse | `--approval-mode` other than `untrusted` or `on-request` |
 | pi | `-a`/`--approve` |
 
@@ -229,12 +231,13 @@ Each agent is set up only when it looks installed:
 | Cursor | `sessionStart` and `sessionEnd` in `~/.cursor/hooks.json`. A `~/.cursor` folder alone doesn't count as installed, since the Cursor editor makes one and reads that `hooks.json` too. |
 | Copilot CLI | `SessionStart` and `SessionEnd` in a file of its own, `~/.copilot/hooks/herdr-revive.json` (Copilot reads every `*.json` there); `uninstall` deletes it. A `~/.copilot` folder alone doesn't count as installed, since the Copilot app and editors make one too. On Windows each entry also has a `powershell` command, the one Copilot runs there. |
 | Antigravity CLI | A `revive` group running `SessionStart` and `Stop` in `~/.gemini/config/hooks.json` (with 30 s timeout). Other groups in the file stay intact, and `~/.gemini` alone does not count without `agy`. |
+| Grok | The compatibility hooks in `~/.claude/settings.json` when the Grok CLI is installed. Claude Code shares this file unless it uses `CLAUDE_CONFIG_DIR`. |
 | Muse | A plugin bundle, `herdr-revive`, written into `mods/revive/muse-plugin/`, then `muse plugins install … --scope user` and `muse plugins approve herdr-revive`. Muse runs the hooks from a copy in its own cache with a reduced PATH, so the two hook scripts name the engine, node and `hc` by the full paths `install` found (falling back to PATH if node or `hc` has moved since). `install` notes which bundle it installed in `~/.local/state/herdr-revive/muse-plugin`: a bundle that changed (a new version, another engine path, another checkout's install since) replaces the plugin, and if Muse refuses the new one, the old one goes back. It loads only inside an hc terminal. `uninstall` runs `muse plugins remove herdr-revive --delete-data` and deletes the bundle. Muse loads it the next time a session starts. Not on Windows. |
 
 Droid's, Cursor's, Copilot CLI's and Antigravity CLI's hooks run `revive.mjs hook --agent droid|cursor|copilot|agy`.
 Muse's plugin runs `revive.mjs hook --agent muse`.
 
-Last, it says how many Claude Code sessions already running in your Herdr terminals
+Last, it says how many sessions already running in your Herdr terminals
 aren't remembered (the ones started before Revive was installed), and points to
 `revive.mjs adopt`. It never remembers them itself: install writes only its own files.
 `doctor` gives the same count as `unremembered`.
@@ -279,7 +282,7 @@ How it treats your files:
 node ~/.config/herdr-app/mods/revive/revive.mjs install --zsh --bash   # both shells
 node ~/.config/herdr-app/mods/revive/revive.mjs install --pwsh --powershell   # Windows: both PowerShells
 node ~/.config/herdr-app/mods/revive/revive.mjs install --no-pi        # skip an agent: --no-codex, --no-pi, --no-omp, --no-droid, --no-cursor, --no-copilot, --no-agy, --no-muse
-node ~/.config/herdr-app/mods/revive/revive.mjs adopt --dry-run        # what adopt would remember of the Claude Code sessions already running
+node ~/.config/herdr-app/mods/revive/revive.mjs adopt --dry-run        # what adopt would remember of the sessions already running
 node ~/.config/herdr-app/mods/revive/revive.mjs adopt                  # remember them
 node ~/.config/herdr-app/mods/revive/revive.mjs uninstall              # take it all out
 node ~/.config/herdr-app/mods/revive/revive.mjs doctor                 # what is installed, and how many running sessions aren't remembered
@@ -377,8 +380,9 @@ REVIVE_DEBUG=1 zsh               # say why a shell did or didn't resume
   Cursor: the newest `~/.cursor/chats/<md5 of the folder>/<id>/`; Copilot CLI: the
   `~/.copilot/session-state/<id>/` holding an `inuse.<pid>.lock` for its process; Codex: see
   [Codex](#codex)), so it can be forked where the agent forks.
-  A running Claude Code or Codex session can be remembered with **Remember** in the dialog or with
-  `revive.mjs adopt`, once it has a message. Any other agent comes back by itself only after it has been restarted once:
+  A running Claude Code, Codex or Grok session can be remembered with **Remember** in the dialog
+  or with `revive.mjs adopt`. Grok is matched by its PID in `~/.grok/active_sessions.json`.
+  Any other agent comes back by itself only after it has been restarted once:
   Droid's and Cursor's newest file is a guess, good enough to show but not to keep.
 - An agent that died while its shell lived on is not resumed automatically, since nothing
   told the shell. Use **Resume** in the dialog.
@@ -506,6 +510,20 @@ flags, `--session`/`--fork` or how it ends on a signal.
 - No fork from the dialog: Copilot CLI has no fork flag. Use `/fork` inside the session.
 - `gh copilot` (gh's own command) is not recognized; the `copilot` CLI is, also as
   `node …/copilot` from npm.
+
+### Grok
+
+- `install` writes Grok's Claude-compatible hooks to `~/.claude/settings.json`.
+  Grok reads that file even when Claude Code uses `CLAUDE_CONFIG_DIR`. The hook
+  input names the session `sessionId` alongside `hook_event_name`. The hooks
+  require Claude hook compatibility in Grok's configuration.
+- Grok runs those hooks only in a folder it trusts: a session in a folder you haven't trusted
+  isn't recorded.
+- Its `SessionEnd` reasons aren't documented, so a session end is settled the way Muse's is:
+  kept when the terminal goes too (a reboot, a core restart), forgotten when the shell outlives
+  Grok (`/exit`, or Grok alone killed).
+- Checked by hand with grok 1.0.92 on macOS: recorded at start, kept after a hangup of Grok and
+  its shell, and resumed into the same conversation, including after a reboot.
 
 ### Muse
 

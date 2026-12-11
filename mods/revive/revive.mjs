@@ -251,21 +251,22 @@ async function hook(args = []) {
   const owner = hookOwner(table, process.ppid, target);
   if (!owner.owned) return skip(`not the foreground agent's hook (from ${process.ppid} to ${target}, ${table.size} processes)`);
 
-  if (event === "SessionStart" || agyStop) {
-    // The command line: the foreground's (exact words), else the agent
-    // process the hook came from, when a wrapper with another name runs it.
-    const fgArgv = terminal.foreground?.argv ?? terminal.argv ?? [];
-    // pi and omp rename their process, which hides their flags: their extension sends the command line.
-    const sent = payload.argv;
-    const argv = sent && agentKey(null, sent) ? sent : agentKey(null, fgArgv) ? fgArgv : table.get(owner.agent)?.argv ?? fgArgv;
-    // The command line first: the terminal's last OSC report may still be a
-    // previous agent's, sent before this one reported anything.
-    const key = agentKey(null, argv) ?? hintOf(args) ?? payload.agent ?? agentKey(terminal.status?.app);
+  // The command line: the foreground's (exact words), else the agent
+  // process the hook came from, when a wrapper with another name runs it.
+  const fgArgv = terminal.foreground?.argv ?? terminal.argv ?? [];
+  // pi and omp rename their process, which hides their flags: their extension sends the command line.
+  const sent = payload.argv;
+  const argv = sent && agentKey(null, sent) ? sent : agentKey(null, fgArgv) ? fgArgv : table.get(owner.agent)?.argv ?? fgArgv;
+  // The command line first: the terminal's last OSC report may still be a
+  // previous agent's, sent before this one reported anything.
+  const key = agentKey(null, argv) ?? hintOf(args) ?? payload.agent ?? agentKey(terminal.status?.app);
+  const recordsSession = event === "SessionStart" || agyStop;
+  // A headless Grok resume can report the same id at both ends. Keep the
+  // interactive record when that batch process starts or exits.
+  if ((recordsSession || (event === "SessionEnd" && key === "grok")) && isOneShot(key, argv)) return skip("a one-shot run");
+
+  if (recordsSession) {
     if (!key) return skip(`no known agent in ${JSON.stringify(argv.slice(0, 2))}`);
-    // `claude -p "…"` or `codex exec` typed in the terminal: it answers and
-    // quits, and its SessionEnd ("other") would leave its session on record in
-    // place of the interactive one. Neither is worth bringing back.
-    if (isOneShot(key, argv)) return skip("a one-shot run");
     const same = rec?.session === session;
     let flags = carriedFlags(key, argv);
     try {
@@ -800,18 +801,16 @@ async function restore(args) {
 // ── adopt ───────────────────────────────────────────────────────────────────
 
 /** The agents whose running session Revive can find for sure, and so remember (`adopt`). */
-const REMEMBERABLE = ["claude", "codex"];
+const REMEMBERABLE = ["claude", "codex", "grok"];
 const CODEX_UNFOUND = "Revive finds a Codex session only when its first message was given on the command line; start it again to record it";
 
 /**
  * What adopting a terminal would record: `{ agent, session, fields }`, the
  * labels its SessionStart hook would have written; `{ agent, why }` for an
  * agent Revive won't record; or null (no agent, or one already on record).
- * Every value comes from the agent's own process: its session file in this
- * user's Claude or Codex folder, its live command line, the transcript `--resume`
- * reads. A label is only asked whether a record exists, so none can make
- * adopt record anything, and what it writes is read back through the same
- * filters as a hook's (readRecord, vetRecord).
+ * Session data comes from the agent's files and live command line. Labels
+ * indicate whether a record exists, and the same filters validate the new
+ * record as for a hook (readRecord, vetRecord).
  */
 function adoption(t, procs) {
   if (readRecord(t.labels)) return null;
@@ -820,11 +819,7 @@ function adoption(t, procs) {
   const argv = t.foreground?.argv ?? [];
   // `claude -p` typed in the terminal: it answers and quits, as for the hook.
   if (isOneShot(agent, argv)) return { agent, why: "a one-shot run, with no session to bring back" };
-  // Claude Code's sessions/<pid>.json names its session for sure, and so does
-  // Codex's first message matched against its command line. The others are
-  // found by the newest file in their folder's store, good enough to show but
-  // not to keep as a record.
-  if (!REMEMBERABLE.includes(agent)) return { agent, why: "only a running Claude Code or Codex session can be remembered; start it again to record it" };
+  if (!REMEMBERABLE.includes(agent)) return { agent, why: "only a running Claude Code, Codex or Grok session can be remembered; start it again to record it" };
   const found = runningSession(t, agent, procs.get(t.foreground?.pid)?.since);
   if (!found || !validId(found.session)) return { agent, why: agent === "codex" ? CODEX_UNFOUND : "Revive can't find its session from its files" };
   const { session, cwd } = found;
@@ -957,7 +952,12 @@ const hookCommand = (agent = null, portable = false) => {
   const base = portable ? PORTABLE_HOOK_COMMAND : HOOK_COMMAND;
   return agent ? `${base} --agent ${agent}` : base;
 };
-const claudeSettings = () => join(claudeDir(), "settings.json");
+const grokHookDir = () => join(homedir(), ".claude");
+const claudeHookTarget = (dir, present) => ({
+  dir, present, files: () => [join(dir(), "settings.json")],
+  edit: (doc, options) => withHooks(doc, { ...options, portable: true }),
+  has: hasHooks,
+});
 const codexDir = () => process.env.CODEX_HOME || join(homedir(), ".codex");
 const codexHooks = () => join(codexDir(), "hooks.json");
 const piDir = () => process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
@@ -1500,7 +1500,9 @@ const CODEX_HOOKS = { matcher: true, timeouts: { SessionEnd: 3 } };
  */
 const HOOK_TARGETS = {
   // Like Codex: only when Claude Code is there, so a Codex-only setup gets no ~/.claude.
-  claude: { dir: claudeDir, present: () => existsSync(claudeDir()), files: () => [claudeSettings()], edit: (d, o) => withHooks(d, { ...o, portable: true }), has: hasHooks },
+  claude: claudeHookTarget(claudeDir, () => existsSync(claudeDir())),
+  // Grok reads the home-level compatibility file even when Claude uses an override.
+  grok: claudeHookTarget(grokHookDir, () => hasCli("grok", IS_WIN ? [] : [join(homedir(), ".local", "bin")])),
   codex: {
     dir: codexDir,
     present: () => existsSync(codexDir()),
