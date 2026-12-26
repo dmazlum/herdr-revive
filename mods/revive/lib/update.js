@@ -7,7 +7,7 @@
 // Nothing here imports `herdr`, so the tests can run under Node.
 
 /** The installed version: the same as mod.json and package.json (test/version.test.js). */
-export const VERSION = "0.21.0";
+export const VERSION = "0.22.0";
 const CHECK = true;
 export const REPO = "dmazlum/herdr-revive";
 export const RELEASES = `https://github.com/${REPO}/releases`;
