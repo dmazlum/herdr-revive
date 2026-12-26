@@ -3,17 +3,14 @@
 // about the person, their sessions or their folders. "Stop checking" turns it
 // off for good; CHECK = false turns it off before it ever asks.
 //
-// An installed copy can't update itself (Herdr updates its own mods, not the
-// ones a person added), so the dialog offers the prompt that has their agent
-// do it. Nothing here imports `herdr`: the dialog hands in what it needs, so
-// the tests can run it under node.
+// The dialog hands the explicit update request to the independent engine worker.
+// Nothing here imports `herdr`, so the tests can run under Node.
 
 /** The installed version: the same as mod.json and package.json (test/version.test.js). */
 export const VERSION = "0.21.0";
 const CHECK = true;
 export const REPO = "dmazlum/herdr-revive";
 export const RELEASES = `https://github.com/${REPO}/releases`;
-export const PROMPT = `Update the Revive mod from github.com/${REPO} to its latest release`;
 const KEY = "revive.update";
 const DAY = 24 * 60 * 60 * 1000;
 const RETRY = 60 * 60 * 1000;

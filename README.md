@@ -24,7 +24,7 @@ You can pick up where you left off without searching through session histories.
 - **[Launch settings](docs/sessions.md#what-comes-back)** — Keep supported model and sandbox options. Automatic resumes skip flags that bypass approvals or sandboxing.
 - **[Remember](docs/sessions.md#remember-an-existing-session)** — Add Claude Code, Codex or Grok sessions already running at install time.
 - **[Continue in omp](docs/agents.md#pi-and-omp)** — Opt in to restarting unfinished turns and subagents. Interrupted tool calls may run again.
-- **[Update notifications](docs/setup.md#updates)** — Read release notes and copy an update prompt for your agent from the dialog.
+- **[Update notifications](docs/setup.md#updates)** — Read release notes and update directly from the dialog, with validation and rollback.
 - **[Reboot messages](docs/sessions.md#reboot-messages)** — Press `M` to edit a message to send to every agent before a reboot, and an optional first prompt for sessions Revive resumes automatically afterward.
 
 ## Quick start

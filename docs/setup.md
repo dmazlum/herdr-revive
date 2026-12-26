@@ -173,12 +173,36 @@ includes no token or session data. **What changed** opens the release notes.
 You can also set `CHECK = false` in `mods/revive/lib/update.js`, but replacing
 the folder during an update resets that edit.
 
-Choose **Copy prompt** and paste this request into your agent.
+Choose **Update now** in a local Herdr space. Revive pins the selected stable
+release to its Git commit, downloads regular files from that commit, and checks
+that their Git blob hashes and the version manifest match. A separate Node worker
+stages the new mod outside the `mods` directory, runs `herdr-app check`, backs up
+the current mod, replaces it and checks the installed mod and `doctor`. If the
+post-install checks fail, the previous folder is restored. Herdr may reload the
+panel during this process; reopening Revive shows the result. **Restore** switches
+back to the backed-up version. No agent, shell, hook, keybinding, or session data
+is automatically changed. Review **Install** and release notes if integrations
+or shortcuts need updating. Linked installs, source checkouts, or unavailable
+`herdr-app check` require the manual update below. With WSL, `herdr-app.exe` must
+be reachable from the distro for the check.
 
-> Update the Revive mod from github.com/dmazlum/herdr-revive to its latest release
+The same operations are available without Herdr's dialog:
 
-The agent follows [RECIPE.md](../RECIPE.md#updating-it-for-the-agent-doing-it)
-to replace the existing copy, merge shortcut changes and run `doctor`.
+```sh
+node ~/.config/herdr-app/mods/revive/revive.mjs update-install v0.22.0
+node ~/.config/herdr-app/mods/revive/revive.mjs update-status
+node ~/.config/herdr-app/mods/revive/revive.mjs update-rollback
+```
+
+Replace the example tag with the desired published version. Backups and the
+status journal are under the Herdr app folder's `.revive-updates/revive` directory
+(or the installed folder's name). If the worker dies mid-swap, **Recover previous
+version** restores the original directory once the worker is known to be gone.
+If the mod itself is missing, use the matching operation's `worker.mjs` outside
+`mods` with `--recover <absolute-mod-directory> <absolute-app-directory>` or restore
+its `previous` folder manually after verifying the worker is stopped. Never delete
+the backup while an update is running. Older installations need one last manual
+or agent-assisted update to receive the new button.
 
 ### Manual update
 
