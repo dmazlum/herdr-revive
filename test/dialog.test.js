@@ -766,3 +766,84 @@ test("rollback turns off automatic updates before launching", async () => {
   await ui.settle({ status: "running" });
   assert.deepEqual(ui.host.calls, [["update-rollback"]]);
 });
+
+test("Pulse loads selected evidence before allowing a fork and keeps focus until requested", async () => {
+  const other = { ...entry, address: "t2", where: "Services / Payments", rec: { ...rec, session: "other" } };
+  const ui = mount(Revive, [entry, other]);
+  ui.click("session-t2");
+  ui.key("w");
+  ui.key("f");
+  assert.equal(find(ui.render(), "fork-right"), undefined);
+  assert.ok(!ui.view.worktreeView);
+  assert.deepEqual(ui.host.actions, []);
+  await ui.settle({ entries: [entry, other], setup: {} });
+  assert.match(labels(ui.get("revive-scroll")), /Payments/);
+  assert.deepEqual(ui.host.calls, [["list", "--focus", "t2", "--worktree", "--setup"]]);
+  ui.click("fork-down");
+  await ui.settle({ entries: [other] });
+  assert.deepEqual(ui.host.actions, [
+    ["pane.focus", { terminal: "t2" }],
+    ["terminal.open", { argv: ["codex", "fork", "other"], folder: rec.cwd, place: "down" }],
+  ]);
+});
+
+test("Pulse resolves rapid selections by terminal address and rechecks a changed session", async () => {
+  const b = { ...entry, address: "t2" };
+  const c = { ...entry, address: "t3" };
+  const ui = mount(Revive, [entry, b, c]);
+  ui.key("down");
+  ui.key("3");
+  await ui.settle({ entries: [b, entry, c], setup: {} }, { entries: [c, b, entry] });
+  assert.deepEqual(ui.host.calls.map(args => args[2]), ["t2", "t3"]);
+  assert.equal(ui.view.current().address, "t3");
+  ui.key("t");
+  await ui.settle({ entries: [{ ...c, rec: { ...rec, session: "different" } }] });
+  assert.deepEqual(ui.host.actions, []);
+  assert.match(labels(ui.render()), /Session changed/);
+  ui.click("focus-selected");
+  assert.deepEqual(ui.host.actions, [["pane.focus", { terminal: "t3" }]]);
+});
+
+test("Pulse preserves terminal-specific auto-resume and doesn't fork after a selection error", async () => {
+  const other = { ...entry, address: "t2", rec: { ...rec, auto: true } };
+  const ui = mount(Revive, [entry, other]);
+  ui.key("2");
+  await ui.settle(new Error("no inventory"));
+  ui.key("f");
+  assert.deepEqual(ui.host.actions, []);
+  ui.key("r");
+  await ui.settle({ entries: [entry, other], setup: {} });
+  ui.click("session-auto");
+  await ui.settle({}, { entries: [entry, other] });
+  assert.deepEqual(ui.host.calls[2], ["auto", "t2", "off"]);
+});
+
+test("Pulse keeps the picker available with no agent in the opening terminal", async () => {
+  const other = { ...entry, address: "t4", rec: { ...rec, cwd: "C:\\Projects\\Checkout" } };
+  const ui = mount(Revive, []);
+  ui.view.load(ui.cx);
+  await ui.settle({ entries: [{ address: "t1" }, other], setup: {} }, { entries: [other] });
+  assert.match(labels(ui.get("revive-scroll")), /Checkout/);
+  assert.equal(ui.view.current().address, "t4");
+  assert.deepEqual(ui.host.actions, []);
+});
+
+test("Pulse uses the project for numbered tabs and preserves the workspace and tab number", () => {
+  const ui = mount(Revive, [{ ...entry, where: "Herdr / 2", rec: { ...rec, cwd: "/projects/herdr-revive" } }]);
+  assert.match(labels(ui.get("session-t1")), /herdr-revive/);
+  assert.match(labels(ui.get("revive-scroll")), /Herdr +\/ +2 +\/ +t1/);
+});
+
+test("returning to the original row while a request is pending doesn't reuse old actions", async () => {
+  const other = { ...entry, address: "t2" };
+  const ui = mount(Revive, [entry, other]);
+  const stale = ui.get("fork-right");
+  ui.key("2");
+  ui.key("1");
+  stale.click({}, ui.cx);
+  ui.key("w");
+  assert.ok(!ui.view.worktreeView);
+  assert.deepEqual(ui.host.actions, []);
+  await ui.settle({ entries: [other, entry], setup: {} }, { entries: [entry, other] });
+  assert.ok(ui.get("fork-right").pointer);
+});

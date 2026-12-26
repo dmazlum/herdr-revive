@@ -53,13 +53,14 @@ running in the terminal.
 - **macOS** — Merge [keys.json](../keys.json) to bind `Cmd+Shift+R`.
 - **Linux and Windows** — Optionally add `"ctrl-shift-r": "mod.open:revive"` to bind `Ctrl+Shift+R`.
 
-Open Revive with the agent's terminal focused.
+Select a session in the left panel. Choose **Focus** to switch to its terminal.
 
 | Key | What it does |
 | --- | --- |
-| `F` / `D` / `T` | Fork the focused running or verified stopped session right / below / into a new tab |
+| `↑` / `↓` or `1`–`9` | Select a session without switching terminals |
+| `F` / `D` / `T` | Fork the selected running or verified stopped session right / below / into a new tab |
 | `W` | Preview a worktree fork or review a saved request when indicated |
-| `Enter` | Resume the focused terminal's session |
+| `Enter` | Resume the selected session |
 | `R` | Refresh home, Recovery, the snapshot list or snapshot details |
 | `M` | Open Reboot messages |
 | `S` | On Reboot messages, send the pre-reboot message (press twice) |
@@ -72,8 +73,8 @@ In the `doctor` output, look for `true` for your shell and agent. For agents,
 `false`, review the installer's messages and the configuration files below.
 
 Start a new agent session in a local Herdr terminal. Send a message, wait for
-a reply, then open Revive. Check the agent, session ID and folder in the focused
-terminal card. For sessions started before installation, see
+a reply, then open Revive. Check the agent, session ID and folder in the session
+details. For sessions started before installation, see
 [Remember an existing session](sessions.md#remember-an-existing-session).
 
 ## What `install` changes
