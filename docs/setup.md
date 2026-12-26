@@ -173,7 +173,14 @@ includes no token or session data. **What changed** opens the release notes.
 You can also set `CHECK = false` in `mods/revive/lib/update.js`, but replacing
 the folder during an update resets that edit.
 
-Choose **Update now** in a local Herdr space. Revive pins the selected stable
+Choose **Update now** in a local Herdr space. Automatic updates are **off by
+default**. Use **Auto-update: Off** to explicitly allow future stable releases to
+install while Revive is open in a local space. Turn it off again at any time; a
+started transaction is allowed to finish safely. Stop checking disables auto-update,
+and restoring or recovering a previous version also disables it. Failed automatic
+attempts are not repeatedly retried for the same release.
+
+Revive pins the selected stable
 release to its Git commit, downloads regular files from that commit, and checks
 that their Git blob hashes and the version manifest match. A separate Node worker
 stages the new mod outside the `mods` directory, runs `herdr-app check`, backs up

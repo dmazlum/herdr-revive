@@ -44,12 +44,27 @@ export function updater({ shared, setShared, fetch, now = () => Date.now(), chec
   };
   const save = (change) => setShared(KEY, { ...state(), ...change, repo: REPO });
 
+  const available = () => {
+    const s = state();
+    if (!check || s.off || !s.latest || !newer(s.latest.tag, version) || s.dismissed === s.latest.tag) return null;
+    return s.latest;
+  };
+  const automatic = () => check && state().off !== true && state().auto === true;
   return {
     /** The release to offer, { tag, url }, or null. */
-    available() {
-      const s = state();
-      if (!check || s.off || !s.latest || !newer(s.latest.tag, version) || s.dismissed === s.latest.tag) return null;
-      return s.latest;
+    available,
+    /** Automatic installs are strictly opt-in, persisted per repository. */
+    autoEnabled: automatic,
+    setAuto(enabled) {
+      if (enabled === true && !check) return;
+      save(enabled === true ? { auto: true, off: false } : { auto: false });
+    },
+    /** Reserve one automatic attempt per release across copies of the dialog. */
+    claimAuto() {
+      const release = available();
+      if (!automatic() || !release || state().autoAttempt === release.tag) return null;
+      save({ autoAttempt: release.tag });
+      return automatic() && state().autoAttempt === release.tag ? release : null;
     },
 
     /**
@@ -88,6 +103,6 @@ export function updater({ shared, setShared, fetch, now = () => Date.now(), chec
     dismiss(tag) { save({ dismissed: tag }); },
 
     /** "Stop checking": for good, for every copy of the dialog. */
-    stop() { save({ off: true }); },
+    stop() { save({ off: true, auto: false }); },
   };
 }

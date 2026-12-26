@@ -734,3 +734,35 @@ test("previous-version restore is explicit and blocked from remote spaces", asyn
   await ui.settle({ status: "running" });
   assert.deepEqual(ui.host.calls, [["update-rollback"]]);
 });
+
+
+test("auto-update waits for opt-in and a known idle engine; revocation before start cancels the request", async () => {
+  const ui = mount(Revive, []);
+  const latest = { tag: "v0.22.0" }; let automatic = false, attempts = 0;
+  ui.view.update = { available: () => latest, autoEnabled: () => automatic, claimAuto: () => { attempts++; return latest; }, setAuto: value => { automatic = value; } };
+  ui.view.maybeAutoUpdate(ui.cx);
+  assert.equal(attempts, 0);
+  automatic = true;
+  ui.view.maybeAutoUpdate(ui.cx);
+  assert.equal(attempts, 0);
+  ui.view.updateStatusKnown = true;
+  ui.view.maybeAutoUpdate(ui.cx);
+  assert.equal(attempts, 1);
+  automatic = false;
+  await ui.settle();
+  assert.deepEqual(ui.host.calls, []);
+  automatic = true;
+  ui.view.maybeAutoUpdate(ui.cx);
+  await ui.settle({ status: "running", tag: latest.tag });
+  assert.deepEqual(ui.host.calls, [["update-install", latest.tag]]);
+});
+
+test("rollback turns off automatic updates before launching", async () => {
+  const ui = mount(Revive, []); let automatic = true;
+  ui.view.update = { available: () => null, autoEnabled: () => automatic, setAuto: value => { automatic = value; } };
+  ui.view.updateJob = { status: "complete", backup: "id", rollbackVersion: "0.20.1", message: "Installed" };
+  ui.click("update-rollback");
+  assert.equal(automatic, false);
+  await ui.settle({ status: "running" });
+  assert.deepEqual(ui.host.calls, [["update-rollback"]]);
+});

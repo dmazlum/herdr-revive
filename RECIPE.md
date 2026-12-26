@@ -100,6 +100,7 @@ steps (do not remove the original until the new copy has been validated):
     sides, 12px radius, `accent` at 7% with an `accent` 28% border. A download icon,
     **Revive v0.7.0 is out** (13px semibold), *you have 0.6.0* (`dim`), a *Stop checking*
     link on the right; **Update now** starts the independent verified updater.
+    Auto-update is off by default, and opt-in is shown separately in the home view.
     Show the operation status, previous-version recovery or rollback where available,
     *What changed* (opens the release page), and *Later*.
   - **Focused terminal**. Show the workspace, terminal address, agent tile,
