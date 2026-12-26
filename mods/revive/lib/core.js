@@ -236,7 +236,7 @@ export const AGENTS = {
     fork: (id, flags) => ["codex", "fork", ...flags, id],
     worktreeFork: {
       verifiedInHerdr: true, // See the isolated Herdr Core test in RECIPE.md.
-      argv: (fork, folder) => [...fork.slice(0, -1), "--cd", folder,
+      argv: (fork, folder, managed) => [...fork.slice(0, -1), ...(managed ? ["--worktree"] : []), "--cd", folder,
         ...(fork.includes("--no-daemon") ? [] : ["--no-daemon"]), fork.at(-1)],
     },
     end: claudeEnd,

@@ -561,8 +561,11 @@ Not checked yet: a real reboot with a Muse session open.
   `list --worktree` reports eligibility and reads the preview or saved request.
   `worktree-create` rechecks the source, commit, and staged, unstaged and
   untracked status. It journals the approved request by local socket and
-  terminal before reserving a unique destination and using `git worktree add -b`.
-  It records a possible launch before handing the command to the UI. The UI
+  terminal. For CLIs advertising `fork --worktree`, pass the source directory
+  to Codex and let it create the checkout. Verify a new registered worktree
+  and a child rollout in that worktree. Older CLIs use Revive's reserved
+  destination and `git worktree add -b`. Record a possible launch before
+  handing the command to the UI. The UI
   polls `worktree-status` for an independent Codex rollout with the original ID
   as parent. Revive checks `codex fork --help` for a session ID, `--cd` and
   `--no-daemon` during preview and again during creation. After a standalone
@@ -575,7 +578,9 @@ Not checked yet: a real reboot with a Muse session open.
   and completion. Each subsequent request claims an exclusive successor slot,
   so earlier request IDs remain safe to replay. Review reports Git checkout
   drift separately from agent verification. Partial resources stay available
-  for inspection.
+  for inspection. Back and Esc stop polling. Confirm before dismissing an
+  unverified request or closing a verified fork's single-pane tab. Both
+  actions leave Git worktrees and branches intact.
 - pi's and omp's transcript check is the recorded session file: it exists, or the session never got
   a message. A record without one is let through.
 - Install ends by counting the running sessions `adopt` could remember (`adopt

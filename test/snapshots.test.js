@@ -1040,3 +1040,50 @@ test("worktree fork revalidates the live source and keeps its new identity in sn
   assert.equal(restored.folder, request.folder);
   assert.equal(restored.argv.at(-1), forkId);
 });
+
+test("managed Codex forks create no extra checkout and bind only a new checkout and child", POSIX_HARNESS, t => {
+  const { current, preview, session, cwd, root, rollout, run, cli, git } = standaloneHarness(t);
+  installCodexStub(current, forkHelp + "      --worktree\n");
+  const prior = join(root, "prior");
+  git(cwd, "worktree", "add", "-q", "--detach", prior, "HEAD");
+  const approved = preview();
+  assert.equal(approved.managed, true);
+  assert.equal(approved.target, undefined);
+  const create = () => run("worktree-create", "t1", JSON.stringify(approved), "");
+  const request = create();
+  assert.deepEqual(request.argv, [current, "fork", "--worktree", "--cd", cwd, "--no-daemon", session]);
+  assert.equal(request.folder, cwd);
+  assert.equal(git(cwd, "worktree", "list", "--porcelain").split("worktree ").length, 3);
+  assert.equal(create().argv, undefined);
+  const destination = join(root, "codex folder");
+  git(cwd, "worktree", "add", "-q", "--detach", destination, "HEAD");
+  const child = "019abcde-1234-7890-8123-123456789abd";
+  const save = (folder, parent) => writeFileSync(join(dirname(rollout), "rollout-test-" + child + ".jsonl"),
+    JSON.stringify({ type: "session_meta", payload: { id: child, cwd: folder, forked_from_id: parent, timestamp: new Date().toISOString() } }) + "\n");
+  const status = () => run("worktree-status", "t1", approved.id);
+  save(prior, session);
+  assert.equal(status().session, undefined);
+  save(destination, child);
+  assert.equal(status().session, undefined);
+  save(destination, session);
+  assert.equal(status().session, child);
+  assert.equal(status().checkoutMatches, true);
+  assert.equal(status().target, destination);
+  assert.notEqual(cli("worktree-dismiss", "t1", approved.id).status, 0);
+  assert.equal(preview().review.child, child);
+});
+
+test("dismissing an unverified checkout unlocks a new fork without removing files or replaying an old launch", POSIX_HARNESS, t => {
+  const { current, preview, cwd, run, cli, git } = standaloneHarness(t);
+  const first = preview();
+  const create = () => run("worktree-create", "t1", JSON.stringify(first), "retained");
+  create();
+  installCodexStub(current, forkHelp + "    --worktree\n");
+  assert.equal(preview().id, undefined);
+  assert.notEqual(cli("worktree-dismiss", "t1", "wrong-request").status, 0);
+  assert.equal(run("worktree-dismiss", "t1", first.id).dismissed, true);
+  assert.equal(create().argv, undefined);
+  assert.equal(preview().managed, true);
+  assert.equal(git(first.target, "branch", "--show-current"), "retained");
+  assert.equal(git(cwd, "branch", "--show-current"), "main");
+});

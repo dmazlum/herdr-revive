@@ -25,12 +25,12 @@ async function git(cwd, ...args) {
 class ReservationError extends Error {}
 
 export const canStartWorktree = (record) =>
-  !record || record.stage === "completed" || record.stage === "reservation-failed";
+  !record || record.stage === "dismissed" || record.stage === "completed" || record.stage === "reservation-failed";
 
 const operationId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const outside = (path) => path === ".." || path.startsWith(".." + sep) || isAbsolute(path);
 
-export async function inspectWorktree(cwd, id = randomUUID()) {
+export async function inspectWorktree(cwd, id = randomUUID(), managed = false) {
   if (typeof id !== "string" || !operationId.test(id)) throw new Error("Invalid worktree request.");
   const root = await realpath(await git(cwd, "rev-parse", "--show-toplevel"));
   const prefix = relative(root, await realpath(cwd));
@@ -54,7 +54,7 @@ export async function inspectWorktree(cwd, id = randomUUID()) {
     if (path && !outside(relative(path, outer))) outer = path;
   }
   const parent = dirname(outer);
-  if (parent === outer) throw new Error("There is no sibling directory for this repository.");
+  if (!managed && parent === outer) throw new Error("There is no sibling directory for this repository.");
   const reservation = join(parent, "revive-" + id);
   const target = join(reservation, "worktree");
   const changes = { staged: 0, unstaged: 0, untracked: 0 };
@@ -72,10 +72,12 @@ export async function inspectWorktree(cwd, id = randomUUID()) {
   return {
     id, root, commit, branch, common, changes,
     statusKey: createHash("sha256").update(status).digest("hex"),
-    suggestedBranch: "revive/" + id,
-    reservation, target,
-    folder: type === "tree" ? join(target, prefix) : target,
-    rootFallback: Boolean(prefix && type !== "tree"),
+    ...(managed ? { managed: true, folder: join(root, prefix) } : {
+      suggestedBranch: "revive/" + id,
+      reservation, target,
+      folder: type === "tree" ? join(target, prefix) : target,
+      rootFallback: Boolean(prefix && type !== "tree"),
+    }),
   };
 }
 
@@ -110,7 +112,42 @@ export async function createWorktree(approved, branch, readSource, beforeCreate 
   return { target: fresh.target, folder: fresh.folder, branch };
 }
 
+// Codex picks the destination. Only bind a new checkout of this repository
+// to a unique child rollout of the selected conversation in that checkout.
+async function registered(root) {
+  const list = await git(root, "worktree", "list", "--porcelain", "-z");
+  return list.split("\0\0").filter(row => row.startsWith("worktree ")).map(row => {
+    const [path, ...fields] = row.split("\0");
+    return { root: path.slice(9), fields };
+  });
+}
+
+async function managedOutcome(record, findChild, save) {
+  const { preview } = record;
+  const current = await registered(preview.root);
+  if (record.stage === "launch-attempted" && findChild) {
+    const matches = [];
+    const prefix = relative(preview.root, preview.folder);
+    for (const tree of current) {
+      if (record.existing.includes(tree.root) || tree.fields.includes("bare")) continue;
+      const folder = join(tree.root, prefix);
+      const child = await findChild(record, folder);
+      if (child && child !== record.session) matches.push({ child, target: tree.root, folder });
+    }
+    if (matches.length === 1) {
+      record = { ...record, ...matches[0], stage: "completed" };
+      await save(record);
+    }
+  }
+  const checkoutMatches = current.some(tree => tree.root === record.target && tree.fields.includes("HEAD " + preview.commit));
+  const text = record.child
+    ? `Codex fork verified. ${checkoutMatches ? "Checkout matches the source commit." : "Checkout or HEAD changed."} · ${record.target}`
+    : "Codex fork not confirmed. Check the new tab before starting another fork.";
+  return { ...record, checkoutMatches, text };
+}
+
 export async function reconcileWorktree(record, { findChild, save } = {}) {
+  if (record.preview.managed) return managedOutcome(record, findChild, save);
   if (record.stage === "launch-attempted" && findChild) {
     const child = await findChild(record);
     if (child && child !== record.session) {
@@ -143,6 +180,19 @@ export async function submitWorktreeOperation(approved, branch, { read, write, r
   if (replay) return { pending: await reconcile(replay) };
   if (previous?.preview.source === approved.source && !canStartWorktree(previous)) {
     return { pending: await reconcile(previous) };
+  }
+  if (approved.managed) {
+    const { preview, session, argv } = await readSource(approved.id);
+    if (preview.source !== approved.source) throw new Error("The source session changed. Open a new preview.");
+    if (JSON.stringify(preview) !== JSON.stringify(approved)) return { changed: preview };
+    const existing = (await registered(preview.root)).map(tree => tree.root);
+    try {
+      write({ preview, session, existing, stage: "launch-attempted", launchedAt: Date.now(), previous: previous?.preview.id }, true);
+    } catch (err) {
+      if (err.code !== "EEXIST") throw err;
+      return { pending: await reconcile(read()) };
+    }
+    return { managed: true, folder: preview.folder, session, argv };
   }
   let record;
   let request;

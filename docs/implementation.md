@@ -173,7 +173,13 @@
 
 The original end-to-end test used macOS 15.8.3, zsh, Herdr Core 0.1.23 and
 Codex CLI 0.177.3. Revive checks the installed CLI's fork arguments at
-runtime. The preview was also verified with Codex CLI 0.180.0.
+runtime. Codex CLI 0.180.0 rejects a direct fork into a different directory
+when it cannot verify saved permissions. An isolated CLI test used Revive's
+generated `fork --worktree` command, a synthetic local conversation and a
+temporary Git repository. Codex opened one new detached checkout, showed the
+original message, and wrote a distinct child ID linked to the parent.
+Revive verified the destination and the original commit. This test used a
+local terminal and simulated Herdr inventory. It sent no model requests.
 
 In an isolated Core session, start Codex in a tracked subdirectory of a
 temporary repository. Give it a unique marker in conversation only. Keep it

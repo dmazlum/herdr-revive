@@ -1054,7 +1054,7 @@ async function list(args) {
       const journal = worktreeJournal(focus);
       const record = journal.read();
       const source = entry?.state === "running" && worktreeSource(terminal, entry.rec, procs);
-      const review = record && (!source || record.preview.source === source)
+      const review = record && record.stage !== "dismissed" && (!source || record.preview.source === source)
         ? await worktreeOutcome(record, journal) : null;
       if (entry) {
         entry.worktree = review ? { review } : {};
@@ -1277,6 +1277,7 @@ async function checkCodexFork(bin) {
   const options = new Set([...help.matchAll(/^[ \t]*(?:-\w,[ \t]+)?(--[\w-]+)(?=[ \t=]|$)/gm)].map(match => match[1]));
   const missing = ["--cd", "--no-daemon"].filter(flag => !options.has(flag));
   if (missing.length) throw new Error(`Worktree fork needs ${missing.join(" and ")} in codex fork --help.`);
+  return options.has("--worktree");
 }
 
 async function worktreePreview(t, procs, id) {
@@ -1296,20 +1297,20 @@ async function worktreePreview(t, procs, id) {
   }
   const cwd = vetSnapshotFolder(t.foreground?.cwd ?? t.cwd);
   if (!cwd) throw new Error("The active folder is missing, inaccessible or writable by others.");
-  const git = await inspectWorktree(cwd, id);
-  if (!vetSnapshotFolder(dirname(git.reservation))) throw new Error("The worktree's parent directory failed the ownership check.");
   let bin = whichCli(fork[0]);
   if (!bin || !isAbsolute(bin)) throw new Error("Codex isn't available on the app's PATH.");
   if (t[NATIVE]?.session === rec.session) {
     bin = await runningStandalone(bin, t.foreground.pid) ?? bin;
   }
-  await checkCodexFork(bin);
+  const managed = await checkCodexFork(bin);
+  const git = await inspectWorktree(cwd, id, managed);
+  if (!managed && !vetSnapshotFolder(dirname(git.reservation))) throw new Error("The worktree's parent directory failed the ownership check.");
   fork[0] = bin;
   const source = worktreeSource(t, rec, procs);
   return {
     preview: { ...git, source, key: recoveryKey(t, rec), bin },
     session: rec.session,
-    argv: capability.argv(fork, git.folder),
+    argv: capability.argv(fork, git.folder, managed),
   };
 }
 
@@ -1323,8 +1324,9 @@ function worktreeJournal(address) {
 
 async function worktreeOutcome(record, journal) {
   return reconcileWorktree(record, {
-    findChild: async ({ session, preview, launchedAt }) =>
-      findWorktreeChild(session, preview.folder, launchedAt).catch(() => null),
+    findChild: async ({ session, preview, launchedAt }, folder = preview.folder) =>
+      preview.managed ? savedCodexFork(session, folder, launchedAt)
+        : findWorktreeChild(session, folder, launchedAt).catch(() => null),
     save: journal.write,
   });
 }
@@ -1347,7 +1349,21 @@ async function worktreeStatus([address, id]) {
   const record = journal.read(id);
   if (!record) throw new Error("The worktree request was not found.");
   const outcome = await worktreeOutcome(record, journal);
-  return { session: outcome.child, checkoutMatches: outcome.checkoutMatches, text: outcome.text };
+  return { session: outcome.child, target: outcome.target, checkoutMatches: outcome.checkoutMatches, text: outcome.text };
+}
+
+// Stop tracking an unconfirmed launch. Never close a terminal or remove files here.
+async function dismissWorktree([address, id]) {
+  if (!terminalAddress(address) || !id) throw new Error("Select a worktree request.");
+  const journal = worktreeJournal(address);
+  const record = journal.read();
+  if (record?.preview.id !== id || record.stage !== "launch-attempted") throw new Error("Review the latest worktree request.");
+  const result = await worktreeOutcome(record, journal);
+  if (result.child) throw new Error("A fork was found. Go back and refresh.");
+  const latest = journal.read();
+  if (latest?.preview.id !== id || latest.stage !== record.stage) throw new Error("The worktree request changed.");
+  journal.write({ ...record, stage: "dismissed" });
+  return { dismissed: true };
 }
 
 async function findWorktreeChild(source, folder, launchedAt) {
@@ -2661,6 +2677,7 @@ const COMMANDS = {
   list: { run: list },
   recovery: { run: recovery },
   "worktree-create": { run: async (args) => json(await submitWorktree(args)) },
+  "worktree-dismiss": { run: async args => json(await dismissWorktree(args)) },
   "worktree-status": { run: async (args) => json(await worktreeStatus(args)) },
   resume: { run: resume },
   "snapshot-save": { run: async ([name]) => json(await captureSnapshot(name)) },

@@ -132,23 +132,28 @@ executable when the operating system confirms it belongs to the same
 installation. The same capability checks apply. Other agents remain disabled
 until [verified in Herdr](implementation.md#verifying-a-worktree-fork).
 
-Press **W** to [preview the source branch and commit](../previews/fork-into-worktree.png), destination,
-and separate counts of staged, unstaged, and untracked changes. The proposed
-branch name is editable. Git uses the confirmed commit and leaves local changes
-in the source checkout. The new tab uses the matching subfolder if that
-subfolder exists in the commit.
+Press **W** to review the source branch, commit and local change counts.
+Revive rechecks the source before requesting a tab.
 
-Revive records the approved request before creating the checkout or requesting
-a tab. Reopen Revive on the original terminal and use **Review worktree fork**
-to inspect the saved branch, path and result after an interruption. When only
-a saved request is available, **W** opens that review. Revive
-checks the registered checkout and looks for independent Codex session
-metadata after a possible tab request. Both the initial result and the review
-show the Git checkout and agent verification separately. If Revive cannot
-reserve the destination, fix the permissions or path and open a fresh preview.
-After a verified fork, use **Fork into Worktree** again for a new request. Replaying
-a saved request returns its recorded outcome. Revive retains partial
-resources for inspection, including when the tab response was lost.
+- When Codex supports `fork --worktree`, Revive passes the **source** directory
+  with `--cd`. Codex applies its worktree permission rules and chooses a new
+  checkout. Expect a detached HEAD. Create a branch there to keep your commits.
+- For older CLIs without `--worktree`, Revive offers an editable branch and
+  [destination preview](../previews/fork-into-worktree.png). It creates the
+  branch from the confirmed commit and opens the corresponding subfolder
+  when present. Local changes stay in the original checkout.
+
+**Back** or **Esc** leaves the screen even during startup. This stops waiting
+for verification. Any checkout or tab already created stays open. Choose
+**Review worktree fork** on the source session to check the result later.
+Revive looks for a distinct child conversation linked to its parent in the
+new checkout. Reopening a request never launches a second tab.
+
+- **Close fork tab** requires confirmation and a verified child running alone
+  in its tab. Closing the tab can stop the agent. Git files and branches stay
+  in place.
+- If startup failed, check Herdr for a running fork first. **Dismiss request**
+  and confirm to allow a new attempt. This keeps existing tabs and Git worktrees.
 
 ## Reboot messages
 
