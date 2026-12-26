@@ -50,7 +50,7 @@ terminal using Herdr Core's private resume record. Look for **Herdr Core**
 in the dialog. **Fork**, **Recovery** and **Snapshots** work while the
 session is active. When available, choose **Remember** to keep a Revive
 record after it stops. Revive preserves any older record on the terminal.
-[Worktree forks](sessions.md#fork-into-worktree) also require a verified CLI build.
+[Worktree forks](sessions.md#fork-into-worktree) also require `codex fork` support for a session ID, `--cd` and `--no-daemon`.
 
 - Core cannot provide the original launch flags. Forks and resumes use
   Codex defaults for model, sandbox and approvals, even after **Remember**.

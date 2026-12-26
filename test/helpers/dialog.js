@@ -38,6 +38,7 @@ let host;
 export const checking = () => host.checking;
 export const theme = () => ({});
 export const focused = () => ({ terminal: "t1" });
+export const panes = () => host.panes ?? [];
 export const spaces = () => [{ active: true, machine: host.remote }];
 export const home = () => "/home/test";
 export const appHome = () => "/app";

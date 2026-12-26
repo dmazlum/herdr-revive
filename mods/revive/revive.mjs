@@ -1054,7 +1054,7 @@ async function list(args) {
       const journal = worktreeJournal(focus);
       const record = journal.read();
       const source = entry?.state === "running" && worktreeSource(terminal, entry.rec, procs);
-      const review = record && (!source || record.preview.source === source)
+      const review = record && record.stage !== "dismissed" && (!source || record.preview.source === source)
         ? await worktreeOutcome(record, journal) : null;
       if (entry) {
         entry.worktree = review ? { review } : {};
@@ -1235,29 +1235,49 @@ function worktreeSource(t, rec, procs) {
 }
 
 // A standalone update can move the PATH symlink while the terminal still runs
-// the verified release. Only use that sibling if the OS confirms it is live.
+// another release. Only use that sibling if the OS confirms it is live.
 // Never use a binary path supplied by a terminal's OSC resume command.
-async function runningStandalone(bin, pid, version) {
+async function runningStandalone(bin, pid) {
   try {
     const releases = join(agentDirs().codex, "packages", "standalone", "releases");
+    const targetOf = path => {
+      const dir = dirname(dirname(path));
+      if (dirname(dir) !== releases || path !== join(dir, "bin", "codex")) return null;
+      return dir.slice(releases.length + 1).match(/^\d+\.\d+\.\d+(-[a-z0-9_-]+)$/)?.[1];
+    };
     const current = realpathSync(bin);
-    const release = dirname(dirname(current));
-    if (dirname(release) !== releases || current !== join(release, "bin", "codex")) return null;
-    const target = release.slice(releases.length + 1).match(/^\d+\.\d+\.\d+(-[a-z0-9_-]+)$/)?.[1];
+    const target = targetOf(current);
     if (!target) return null;
-    const candidate = join(releases, version + target, "bin", "codex");
-    if (candidate === current || realpathSync(candidate) !== candidate) return null;
+    let paths;
+    if (process.platform === "linux") paths = [readlinkSync(`/proc/${pid}/exe`)];
+    else if (process.platform === "darwin") {
+      const { stdout } = await run("/usr/sbin/lsof", ["-a", "-p", String(pid), "-d", "txt", "-Fn"], { timeout: 1500 });
+      paths = stdout.split("\n").filter(line => line.startsWith("n")).map(line => line.slice(1));
+    } else return null;
+    const candidate = paths.find(path => targetOf(path) === target);
+    if (!candidate || candidate === current || realpathSync(candidate) !== candidate) return null;
     for (let path = candidate; path !== dirname(path) && path !== homedir(); path = dirname(path)) {
       const st = lstatSync(path);
       if (st.uid !== process.getuid() || st.mode & 0o022 || st.isSymbolicLink()) return null;
     }
-    if (process.platform === "linux" && readlinkSync(`/proc/${pid}/exe`) === candidate) return candidate;
-    if (process.platform === "darwin") {
-      const { stdout } = await run("/usr/sbin/lsof", ["-a", "-p", String(pid), "-d", "txt", "-Fn"], { timeout: 1500 });
-      if (stdout.split("\n").includes("n" + candidate)) return candidate;
-    }
+    return candidate;
   } catch { /* No verifiable standalone installation. */ }
   return null;
+}
+
+// Probe the selected CLI without opening a session. Only accept options declared
+// by the fork subcommand, never examples or mentions in the help text.
+async function checkCodexFork(bin) {
+  const help = await run(bin, ["fork", "--help"], { timeout: 4000, windowsHide: true })
+    .then(({ stdout }) => stdout).catch(() => null);
+  if (!help) throw new Error("Revive couldn't read codex fork --help. Check the Codex CLI on the app's PATH.");
+  if (!/^Usage:\s+codex(?:\.exe)? fork\b[^\r\n]*(?:\[SESSION_ID\]|<SESSION_ID>)/mi.test(help)) {
+    throw new Error("Worktree fork needs a Codex CLI that accepts a session ID. Check codex fork --help.");
+  }
+  const options = new Set([...help.matchAll(/^[ \t]*(?:-\w,[ \t]+)?(--[\w-]+)(?=[ \t=]|$)/gm)].map(match => match[1]));
+  const missing = ["--cd", "--no-daemon"].filter(flag => !options.has(flag));
+  if (missing.length) throw new Error(`Worktree fork needs ${missing.join(" and ")} in codex fork --help.`);
+  return options.has("--worktree");
 }
 
 async function worktreePreview(t, procs, id) {
@@ -1277,23 +1297,20 @@ async function worktreePreview(t, procs, id) {
   }
   const cwd = vetSnapshotFolder(t.foreground?.cwd ?? t.cwd);
   if (!cwd) throw new Error("The active folder is missing, inaccessible or writable by others.");
-  const git = await inspectWorktree(cwd, id);
-  if (!vetSnapshotFolder(dirname(git.reservation))) throw new Error("The worktree's parent directory failed the ownership check.");
   let bin = whichCli(fork[0]);
   if (!bin || !isAbsolute(bin)) throw new Error("Codex isn't available on the app's PATH.");
   if (t[NATIVE]?.session === rec.session) {
-    bin = await runningStandalone(bin, t.foreground.pid, capability.version) ?? bin;
+    bin = await runningStandalone(bin, t.foreground.pid) ?? bin;
   }
-  const version = await run(bin, ["--version"], { timeout: 4000, windowsHide: true }).catch(() => null);
-  if (version?.stdout.trim() !== `codex-cli ${capability.version}`) {
-    throw new Error(`Worktree fork has been verified with Codex ${capability.version}. Revive couldn't verify that executable here.`);
-  }
+  const managed = await checkCodexFork(bin);
+  const git = await inspectWorktree(cwd, id, managed);
+  if (!managed && !vetSnapshotFolder(dirname(git.reservation))) throw new Error("The worktree's parent directory failed the ownership check.");
   fork[0] = bin;
   const source = worktreeSource(t, rec, procs);
   return {
     preview: { ...git, source, key: recoveryKey(t, rec), bin },
     session: rec.session,
-    argv: capability.argv(fork, git.folder),
+    argv: capability.argv(fork, git.folder, managed),
   };
 }
 
@@ -1307,8 +1324,9 @@ function worktreeJournal(address) {
 
 async function worktreeOutcome(record, journal) {
   return reconcileWorktree(record, {
-    findChild: async ({ session, preview, launchedAt }) =>
-      findWorktreeChild(session, preview.folder, launchedAt).catch(() => null),
+    findChild: async ({ session, preview, launchedAt }, folder = preview.folder) =>
+      preview.managed ? savedCodexFork(session, folder, launchedAt)
+        : findWorktreeChild(session, folder, launchedAt).catch(() => null),
     save: journal.write,
   });
 }
@@ -1331,7 +1349,21 @@ async function worktreeStatus([address, id]) {
   const record = journal.read(id);
   if (!record) throw new Error("The worktree request was not found.");
   const outcome = await worktreeOutcome(record, journal);
-  return { session: outcome.child, checkoutMatches: outcome.checkoutMatches, text: outcome.text };
+  return { session: outcome.child, target: outcome.target, checkoutMatches: outcome.checkoutMatches, text: outcome.text };
+}
+
+// Stop tracking an unconfirmed launch. Never close a terminal or remove files here.
+async function dismissWorktree([address, id]) {
+  if (!terminalAddress(address) || !id) throw new Error("Select a worktree request.");
+  const journal = worktreeJournal(address);
+  const record = journal.read();
+  if (record?.preview.id !== id || record.stage !== "launch-attempted") throw new Error("Review the latest worktree request.");
+  const result = await worktreeOutcome(record, journal);
+  if (result.child) throw new Error("A fork was found. Go back and refresh.");
+  const latest = journal.read();
+  if (latest?.preview.id !== id || latest.stage !== record.stage) throw new Error("The worktree request changed.");
+  journal.write({ ...record, stage: "dismissed" });
+  return { dismissed: true };
 }
 
 async function findWorktreeChild(source, folder, launchedAt) {
@@ -2645,6 +2677,7 @@ const COMMANDS = {
   list: { run: list },
   recovery: { run: recovery },
   "worktree-create": { run: async (args) => json(await submitWorktree(args)) },
+  "worktree-dismiss": { run: async args => json(await dismissWorktree(args)) },
   "worktree-status": { run: async (args) => json(await worktreeStatus(args)) },
   resume: { run: resume },
   "snapshot-save": { run: async ([name]) => json(await captureSnapshot(name)) },

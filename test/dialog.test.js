@@ -80,8 +80,7 @@ test("worktree submit guards repeated clicks, rechecks changed source and ends i
   const confirm = get("worktree-confirm");
   view.worktreeView.branch.submit({}, cx);
   confirm.click({}, cx);
-  key("escape");
-  assert.equal(get("worktree-back").pointer, false);
+  assert.ok(get("worktree-back").pointer);
   assert.equal(get("worktree-confirm").pointer, false);
   const changed = { ...preview, commit: "87654321" };
   await settle({ changed });
@@ -954,4 +953,64 @@ test("an idle shell with incomplete setup offers Install and hides session actio
   assert.ok(ui.get("install").pointer);
   assert.equal(find(ui.render(), "fork-right"), undefined);
   assert.equal(find(ui.render(), "session-picker"), undefined);
+});
+
+test("worktree Back and Esc leave even during launch and ignore late responses", async () => {
+  for (const escape of [false, true]) {
+    const ui = mount(Revive, [entry]);
+    ui.key("w");
+    ui.click("worktree-confirm");
+    if (escape) ui.key("escape");
+    else ui.click("worktree-back");
+    assert.ok(!ui.view.worktreeView);
+    await ui.settle({ ...preview, session: rec.session, argv: ["codex"] }, { entries: [entry] });
+    assert.deepEqual(ui.host.actions, []);
+    assert.equal(ui.view.page, "sessions");
+  }
+});
+
+test("Esc stops managed worktree polling after the tab opens", async () => {
+  const source = { ...entry, worktree: { ...preview, managed: true, target: undefined, folder: rec.cwd } };
+  const ui = mount(Revive, [source]);
+  ui.key("w");
+  assert.doesNotMatch(labels(ui.render()), /NEW BRANCH|undefined/);
+  assert.match(labels(ui.render()), /detached HEAD/);
+  ui.cx.timer.after = (_ms, fn) => { ui.key("escape"); fn(); };
+  ui.click("worktree-confirm");
+  await ui.settle({ managed: true, argv: ["codex"], folder: rec.cwd, session: rec.session }, { entries: [source] });
+  assert.equal(ui.host.actions.length, 1);
+  assert.ok(!ui.view.worktreeView);
+  assert.deepEqual(ui.host.calls.map(c => c[0]), ["worktree-create", "list"]);
+});
+
+test("dismissing a failed worktree request requires confirmation and leaves terminals alone", async () => {
+  const review = { preview, text: "Unconfirmed", stage: "launch-attempted" };
+  const ui = mount(Revive, [{ ...entry, worktree: { review } }]);
+  ui.key("w");
+  ui.click("worktree-dismiss");
+  assert.deepEqual(ui.host.calls, []);
+  assert.match(labels(ui.render()), /keeps all tabs/);
+  ui.click("worktree-dismiss");
+  await ui.settle({ dismissed: true }, { entries: [entry] });
+  assert.deepEqual(ui.host.calls[0], ["worktree-dismiss", "t1", preview.id]);
+  assert.deepEqual(ui.host.actions, []);
+  assert.ok(ui.get("fork-worktree").pointer);
+});
+
+test("close fork targets only a confirmed single-pane child after fresh verification", async () => {
+  const review = { preview, stage: "completed", child: "new-child" };
+  const source = { ...entry, worktree: { review } };
+  const child = { ...entry, pid: 9, live: "codex", address: "t2", rec: { ...rec, session: review.child } };
+  for (const changed of [false, true]) {
+    const ui = mount(Revive, [source, child]);
+    ui.host.panes = [{ pane: "child", terminal: "t2", tab: "tab" }, { pane: "other", terminal: "t3", tab: "tab" }];
+    ui.key("w");
+    assert.equal(find(ui.render(), "worktree-close"), undefined);
+    ui.host.panes.pop();
+    ui.click("worktree-close");
+    assert.deepEqual(ui.host.actions, []);
+    ui.click("worktree-close");
+    await ui.settle({ entries: [source, changed ? { ...child, pid: 10 } : child] }, ...changed ? [] : [{ entries: [source] }]);
+    assert.deepEqual(ui.host.actions, changed ? [] : [["pane.close", { pane: "child" }]]);
+  }
 });

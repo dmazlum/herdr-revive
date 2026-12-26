@@ -147,9 +147,11 @@ const FINDERS = {
     // folder. Match the rollout's parent, never the selector as the live ID.
     const cd = argv?.lastIndexOf("--cd") ?? -1;
     const parent = canonicalSession("codex", argv?.at(-1));
+    // In managed mode --cd names the source, and Codex picks a new folder.
     const worktreeFork = cd >= 2 && (argv[1] === "fork" || argv[2] === "fork") &&
-      argv.includes("--no-daemon") && sameFolder(argv[cd + 1], cwd) &&
-      /[\\/]revive-[0-9a-f-]{36}[\\/]worktree(?:[\\/]|$)/.test(cwd) && validId(parent);
+      argv.includes("--no-daemon") && validId(parent) && (argv.includes("--worktree")
+        ? !!argv[cd + 1] && !sameFolder(argv[cd + 1], cwd)
+        : sameFolder(argv[cd + 1], cwd) && /[\\/]revive-[0-9a-f-]{36}[\\/]worktree(?:[\\/]|$)/.test(cwd));
     const prompt = codexPrompt(argv)?.trim();
     if (!prompt && !worktreeFork) return null;
     const found = new Set();

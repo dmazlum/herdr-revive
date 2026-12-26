@@ -63,23 +63,25 @@ export function engineRunner(api) {
   };
 }
 
-export async function openWorktreeFork(request, { local, open, status, wait, report }) {
+export async function openWorktreeFork(request, { local, open, status, wait, report, active = () => true }) {
   const { argv, folder, target, branch, session, error } = request;
-  const destination = `${branch} · ${target}`;
+  const destination = request.managed ? "Codex-managed worktree" : `${branch} · ${target}`;
   if (error || !local()) return { text: `${error ?? "Switch back to a local space to launch."} · ${destination}` };
   try {
     await open({ argv, folder, place: "tab" });
   } catch {
     return { text: `Couldn't confirm the Herdr tab request. Inspect Herdr before retrying. · ${destination}` };
   }
+  if (!active()) return { cancelled: true };
   report(`Tab requested. Waiting for Codex to record the fork. · ${destination}`);
   for (let i = 0; i < 15; i++) {
     await wait(2000);
+    if (!active()) return { cancelled: true };
     try {
       if (!local()) break;
       const result = await status(session, folder);
       if (result.session && sessionIdentity("codex", result.session) !== sessionIdentity("codex", session)) {
-        return { ok: result.checkoutMatches === true, text: result.text };
+        return { ok: result.checkoutMatches === true, text: result.text, session: result.session, target: result.target };
       }
     } catch { /* Inventory and transcript discovery can lag startup. */ }
   }
