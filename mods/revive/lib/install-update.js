@@ -223,8 +223,17 @@ export function recoverUpdate(target, appHome) {
   const backup = backupFor(p, s.id);
   if (existsSync(backup)) {
     if (versionAt(backup) !== s.installed) throw Error("Backup version does not match the journal.");
-    const failed = join(dirname(backup), "interrupted-candidate");
-    if (existsSync(p.target)) { versionAt(p.target); if (existsSync(failed)) throw Error("Recovery candidate already exists; use manual recovery."); renameSync(p.target, failed); }
+    // A rollback consumes the previous transaction's backup as its stage.
+    // Return that candidate to its original location before restoring the
+    // current installation, so the recorded Restore operation remains usable.
+    const failed = s.operation === "rollback" ? backupFor(p, s.backup) : join(dirname(backup), "interrupted-candidate");
+    if (existsSync(p.target)) {
+      const candidateVersion = versionAt(p.target);
+      if (s.operation === "rollback" && candidateVersion !== semver(s.tag)) throw Error("Rollback candidate version does not match the journal.");
+      if (existsSync(failed)) throw Error("Recovery candidate already exists; use manual recovery.");
+      renameSync(p.target, failed);
+    }
+    if (s.operation === "rollback" && versionAt(failed) !== semver(s.tag)) throw Error("Rollback candidate version does not match the journal.");
     renameSync(backup, p.target);
   } else if (versionAt(p.target) !== s.installed) throw Error("Original installation could not be located.");
   const result = { ...s, status: "failed", rolledBack: true, message: "Interrupted update recovered. Previous version restored." };

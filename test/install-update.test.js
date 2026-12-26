@@ -106,6 +106,32 @@ test("an interrupted swap retains the candidate and restores the prior folder", 
 });
 
 
+test("interrupted rollback restores both the current installation and its reusable backup", async t => {
+  for (const phase of ["before-candidate-swap", "after-candidate-swap", "after-recovery"]) {
+    const root = fixture(t), target = join(root, "mods", "revive"), dir = join(root, ".revive-updates", "revive");
+    mkdirSync(join(root, "mods"), { recursive: true });
+    const id = "12345678-1234-1234-1234-123456789abc", previousId = "abcdefab-abcd-abcd-abcd-abcdefabcdef", started = Date.now() - 60_000;
+    const originalBackup = join(dir, previousId, "previous");
+    mkdirSync(join(dir, "lock"), { recursive: true });
+    writeFileSync(join(dir, "lock", "owner.json"), JSON.stringify({ id, started }));
+    mkdirSync(join(dir, id), { recursive: true });
+    mkdirSync(join(dir, previousId), { recursive: true });
+    if (phase === "after-recovery") mod(target, "0.22.0");
+    else mod(join(dir, id, "previous"), "0.22.0");
+    mod(phase === "after-candidate-swap" ? target : originalBackup, "0.21.0");
+    writeFileSync(join(dir, "status.json"), JSON.stringify({ id, started, status: "running", installed: "0.22.0", tag: "0.21.0", operation: "rollback", backup: previousId, rollbackVersion: "0.21.0" }));
+    const recovered = recoverUpdate(target, root);
+    assert.equal(recovered.status, "failed");
+    assert.equal(recovered.backup, previousId);
+    assert.equal(readFileSync(join(target, "main.js"), "utf8"), "0.22.0");
+    assert.equal(readFileSync(join(originalBackup, "main.js"), "utf8"), "0.21.0");
+    assert.equal(existsSync(join(dir, "lock")), false);
+    // The backup referenced by the recovered journal can still be restored.
+    await replaceMod({ target, stage: originalBackup, backup: join(dir, "retry-backup"), expected: "0.22.0", desired: "0.21.0", check: async () => {}, health: async () => [] });
+    assert.equal(readFileSync(join(target, "main.js"), "utf8"), "0.21.0");
+  }
+});
+
 test("WSL validates custom Windows mount roots via the host executable", async () => {
   const calls = [];
   const folder = "/windows/Users/A Name/.config/herdr-app/mods/revive";
