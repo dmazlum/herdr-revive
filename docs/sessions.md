@@ -9,7 +9,7 @@ core restart, the new shell resumes the conversation in the original folder.
 A shell you start inside another shell skips automatic resume. Most agents
 clear their record on a normal exit. See [agent-specific limits](agents.md#limits).
 
-Turn off **Auto** for one terminal or set `REVIVE_AUTO=0` in your shell before
+Turn off **Auto-resume** for one terminal or set `REVIVE_AUTO=0` in your shell before
 the Revive startup block runs. If the agent crashes while its shell stays
 open, use **Resume** in the dialog.
 
@@ -23,7 +23,7 @@ The original `herdr` restores agent panes itself. Since
 [herdr-core 0.1.23](https://github.com/herdrdev/herdr-core/blob/v0.1.23/CHANGELOG.md),
 the desktop app can also restore programs that report an OSC 7577 resume
 command, including pi, in kept terminals. Revive leaves those launches to
-Herdr. Its **Auto** switch, `REVIVE_AUTO=0` and flag filtering apply only to
+Herdr. Its **Auto-resume** switch, `REVIVE_AUTO=0` and flag filtering apply only to
 sessions that Revive launches.
 
 ## Remember an existing session

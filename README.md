@@ -65,11 +65,12 @@ Worktree forks have [additional requirements](docs/sessions.md#fork-into-worktre
 
 ## Keyboard shortcuts
 
-Open Revive with the agent's terminal focused, then use these keys.
+Select a session on the left to review its details. Double-click a session or choose **Focus** to switch to its terminal.
 
 | Key | Action |
 | --- | --- |
-| `Enter` | Resume the interrupted session in this pane |
+| `↑` / `↓` or `1`–`9` | Select a session |
+| `Enter` | Resume the selected interrupted session |
 | `F` / `D` / `T` | Fork to the right, below or in a new tab |
 | `W` | Preview the branch, commit and destination for a worktree fork |
 | `R` | Refresh the session list |
@@ -85,7 +86,7 @@ opens after a restart, Revive uses that record to resume the session.
 
 - **The agent crashed but the shell is still open?** Open **Recovery** and choose **Resume**. If startup fails, review the reason and choose **Retry**.
 - **Closing the original terminals?** Save a [snapshot](docs/sessions.md#session-snapshots) first. It can reopen sessions in new tabs as long as the agent still has the conversations.
-- **Prefer to resume manually?** Turn off **Auto** for a terminal or set `REVIVE_AUTO=0` in your shell. [Herdr's built-in restore](docs/sessions.md#how-herdrs-own-restore-works) works independently.
+- **Prefer to resume manually?** Turn off **Auto-resume** for a terminal or set `REVIVE_AUTO=0` in your shell. [Herdr's built-in restore](docs/sessions.md#how-herdrs-own-restore-works) works independently.
 
 On shared Windows machines, check [project folder permissions](docs/sessions.md#working-folder).
 

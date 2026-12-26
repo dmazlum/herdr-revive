@@ -1,17 +1,17 @@
 // Revive: bring back the coding agent a terminal lost, and fork a live one.
 //
-// The dialog (`mod.open:revive`) lists every session remembered on a terminal:
-// the focused one first, with Fork and Resume, then the ones that need you,
-// then the rest. The remembering and the automatic resume after a restart are
+// The session picker previews one terminal at a time. Opening the actual pane
+// is an explicit action. Remembering and automatic resume after a restart are
 // done by revive.mjs, from the agents' hooks and the shell's rc file, so they
 // work while this dialog, and the app, are closed.
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex, Scrollbar, Input, InputState, TextareaState, Textarea } from "gpui-base";
 import { run, theme, focused, home, props, closeOverlay, notify, shared, setShared } from "herdr";
+import * as base from "gpui-base";
 import * as herdr from "herdr";
 import { AGENTS, canFork, canRestore, command, shortId, ago, unresumable, needsCommand, cameBack } from "./lib/core.js";
-import { updater, VERSION, RELEASES } from "./lib/update.js";
+import { updater, VERSION, RELEASES, newer } from "./lib/update.js";
 import { engineRunner, nativeSessionNote, openWorktreeFork, recoveryBatch, runRecovery, restoreSnapshot, onWindows as runtimeWindows } from "./lib/runtime.js";
 
 /**
@@ -53,7 +53,6 @@ const CHROME_H = 150;
 const HEADER_H = 80; // Snapshots keep the Revive header above their own panel title.
 const NOTE_H = 56;
 const UPDATE_H = 150;
-const UPDATE_PREF_H = 42;
 const CAME_BACK_H = 80;
 // Reboot messages: a change is saved this long after the last keystroke.
 const SAVE_MS = 600;
@@ -243,7 +242,7 @@ const panelTitle = (t, glyph, title, subtitle) => h_flex().flex_none().items_cen
     .child(div().truncate().text_size(16).font_semibold().text_color(t.foreground).tooltip(title).child(title))
     .child(div().truncate().text_size(12).text_color(t.muted).child(subtitle)));
 
-const panelBody = (id, extra = 0) => v_flex().id(id).px(20).py(16).gap(12)
+const panelBody = (id, extra = 0) => v_flex().id(id).px(20).py(12).gap(8)
   .max_h(listMaxH(8 + extra) ?? 440 - extra).overflow_y_scroll();
 const panelFooter = t => h_flex().flex_none().items_center().gap(10).px(20).py(14).bg(t.popover);
 const panelCard = t => v_flex().flex_none().min_w(0).gap(10).p(14).rounded(11).bg(t.raised)
@@ -252,8 +251,11 @@ const caption = (t, text) => div().text_size(11).font_medium().text_color(t.mute
 const badge = (color, text) => div().flex_none().px(8).py(3).rounded(6).text_size(11).font_medium()
   .text_color(color).bg(alpha(color, "18")).child(text);
 const divider = t => div().h(1).flex_none().bg(t.border);
-const panelLayout = (t, title, body, footer) => v_flex().text_color(t.foreground)
-  .child(title).child(divider(t)).child(body).child(divider(t)).child(footer);
+const panelLayout = (t, title, body, footer, id) => v_flex().text_color(t.foreground)
+  .child(title).child(divider(t))
+  .child(div().relative().min_h(0).flex_shrink(1).child(body)
+    .child(Scrollbar.vertical(id).absolute().inset_0()))
+  .child(divider(t)).child(footer);
 const sessionCount = n => `${n} session${n === 1 ? "" : "s"}`;
 // Herdr's JS runtime can ignore options passed to toLocaleString.
 function snapshotDate(created) {
@@ -275,6 +277,18 @@ const pathLine = (t, path) => h_flex().min_w(0).items_center().gap(7)
 
 // ── the dialog ──────────────────────────────────────────────────────────────
 
+// Herdr supplies a workspace/tab label when available. A project folder
+// identifies sessions without a label, including Windows paths.
+function sessionLabel(entry) {
+  const parts = (entry.where ?? "").split(/\s+\/\s+/).filter(Boolean);
+  const folder = (entry.rec?.cwd ?? entry.folder ?? "").split(/[\\/]/).filter(Boolean).at(-1);
+  // Default tab numbers repeat across spaces. Keep them in the breadcrumb.
+  const tab = parts.at(-1);
+  const named = tab && !/^\d+$/.test(tab);
+  const name = named ? parts.pop() : folder || parts[0] || entry.title || entry.address;
+  return { name, context: [...parts, entry.address].join("  /  ") };
+}
+
 export default class Revive extends View {
   init(_props, cx) {
     this.entries = [];
@@ -291,6 +305,8 @@ export default class Revive extends View {
     this.snapshotNote = null;
     this.snapshotResults = [];
     this.focus = focused()?.terminal ?? null;
+    this.loadedFocus = this.focus;
+    this.pickerScroll = base.ScrollHandle?.new();
     // The reboot messages page (`M`): what the engine keeps, its text areas, edits not yet saved.
     this.page = "sessions";
     this.msgs = null;
@@ -370,9 +386,11 @@ export default class Revive extends View {
     if (this.fetching) { this.again = true; return; }
     this.fetching = true;
     this.again = false;
+    const target = this.focus;
+    const initial = this.loading;
     cx.spawn(async (cx) => {
       const args = ["list"];
-      if (this.focus && !this.focus.includes("/")) args.push("--focus", this.focus, "--worktree");
+      if (target && !target.includes("/")) args.push("--focus", target, "--worktree");
       if (this.wantSetup || !this.setup) { args.push("--setup"); this.wantSetup = false; }
       const r = await engine(args);
       this.fetching = false;
@@ -381,12 +399,32 @@ export default class Revive extends View {
       if (r.ok) {
         try {
           const data = JSON.parse(r.out);
-          this.entries = data.entries ?? [];
+          // Only --focus receives fork evidence and worktree data. Never enable
+          // these actions from the previous selection's inventory.
           if (data.setup) this.setup = data.setup;
+          if (target !== this.focus) {
+            this.load(cx);
+            return;
+          }
+          this.entries = data.entries ?? [];
+          this.loadedFocus = target;
+          const rows = this.sessionRows();
+          const index = rows.findIndex(e => e.address === target);
+          if (initial && index > 0) this.pickerScroll?.scroll_to_item(index);
+          if (index < 0
+              && !target?.includes("/") && this.page === "sessions" && !this.dashboard && !this.worktreeView) {
+            const first = rows[0];
+            if (first) {
+              this.focus = first.address;
+              this.again = true;
+            }
+          }
         } catch { failure = "revive.mjs answered something that isn't JSON."; }
       }
-      if (failure) this.note = { level: "error", text: failure, from: "list" };
-      else if (this.note?.from === "list") this.note = null;
+      if (failure && target === this.focus) {
+        this.loadedFocus = null;
+        this.note = { level: "error", text: failure, from: "list" };
+      } else if (this.note?.from === "list") this.note = null;
       cx.notify();
       if (this.again) this.load(cx);
     });
@@ -399,13 +437,40 @@ export default class Revive extends View {
 
   current() { return this.entries.find((e) => e.address === this.focus) ?? null; }
 
+  sessionRows() {
+    return this.entries.filter(e => e.rec || AGENTS[e.live] || e.worktree?.review);
+  }
+
+  selectSession(entry, cx) {
+    if (!entry || this.busy || !localSpace()) return;
+    const index = this.sessionRows().findIndex(row => row.address === entry.address);
+    if (index < 0) return;
+    if (entry.address === this.focus) {
+      if (this.page === "updates") this.showSessions(cx);
+      return;
+    }
+    this.focus = entry.address;
+    this.loadedFocus = null;
+    this.page = "sessions";
+    this.note = null;
+    this.pickerScroll?.scroll_to_item(index);
+    this.load(cx);
+    cx.notify();
+  }
+
   get busy() { return Boolean(this.action || this.checking); }
 
+  // A refresh can replace a conversation without changing its terminal address.
+  readySession(entry) {
+    return this.page === "sessions" && !this.dashboard && !this.snapshotView && !this.worktreeView
+      && !!entry && this.loadedFocus === this.focus && entry === this.current();
+  }
+
   fork(entry, place, cx) {
-    if (this.busy || !canForkFromCard(entry)) return;
+    if (this.busy || !this.readySession(entry) || !canForkFromCard(entry)) return;
     const argv = command(entry?.rec, "fork");
     if (!argv) return;
-    if (!entry.native && entry.state === "running") {
+    if (!entry.native && entry.state === "running" && entry.address === focused()?.terminal) {
       this.close();
       run("terminal.open", { argv, folder: entry.rec.cwd ?? undefined, place });
       return;
@@ -429,6 +494,10 @@ export default class Revive extends View {
           throw new Error(FORK_CHANGED_NOTE);
         }
         try {
+          if (entry.address !== focused()?.terminal) {
+            await run("pane.focus", { terminal: entry.address });
+            if (this.checking !== request) return;
+          }
           await run("terminal.open", { argv, folder: fresh.rec.cwd ?? undefined, place });
         } catch {
           if (this.checking === request) this.note = { level: "error", text: "Herdr rejected the terminal request. Try again." };
@@ -445,7 +514,7 @@ export default class Revive extends View {
   }
 
   previewWorktree(entry, cx, review = !entry?.worktree?.id) {
-    if (this.busy || this.worktreeView || !localSpace()) return;
+    if (this.busy || this.worktreeView || !localSpace() || !this.readySession(entry)) return;
     if (!entry?.worktree) return;
     const { review: saved, ...preview } = entry.worktree;
     if (review && saved) {
@@ -524,13 +593,14 @@ export default class Revive extends View {
       .child(div().text_size(12).text_color(t.muted).child(label));
     const title = panelTitle(t, "branch", "Fork into Worktree",
       done ? "Review the checkout and the forked session." : "Continue this conversation in a separate Git checkout.");
-    const body = panelBody(`revive-worktree-${done ? "review" : "new"}`);
-    const footer = panelFooter(t)
-      .child(button(t, "worktree-back", done ? "Back" : "Cancel", (_e, cx) => this.backFromWorktree(cx),
-        { kind: "ghost", disabled: busy }));
+    const scrollId = `revive-worktree-${done ? "review" : "new"}`;
+    const body = panelBody(scrollId);
+    title.child(button(t, "worktree-back", "Back", (_e, cx) => this.backFromWorktree(cx),
+      { small: true, icon: "back", hint: "Esc", disabled: busy }));
+    const footer = panelFooter(t);
     if (!preview) {
       body.child(hint(t, note || "Worktree preview unavailable.", t.ansi3));
-      return panelLayout(t, title, body, footer);
+      return panelLayout(t, title, body, footer, scrollId);
     }
     const known = hasChangeCounts(preview);
     body.child(panelCard(t)
@@ -564,11 +634,11 @@ export default class Revive extends View {
     footer.child(div().flex_1())
       .when(!done, el => el.child(button(t, "worktree-confirm", busy ? "Creating…" : "Create and fork",
         (_e, cx) => this.confirmWorktree(cx), { kind: "solid", icon: "fork-tab", disabled: busy || !known || !localSpace() })));
-    return panelLayout(t, title, body, footer);
+    return panelLayout(t, title, body, footer, scrollId);
   }
 
   resume(entry, cx) {
-    if (this.busy || unresumable(entry?.rec)) return;
+    if (this.busy || !this.readySession(entry) || unresumable(entry?.rec)) return;
     this.action = "resume";
     this.note = null;
     cx.notify();
@@ -587,7 +657,7 @@ export default class Revive extends View {
    * The engine says why when it won't; the list then shows it as remembered.
    */
   remember(entry, cx) {
-    if (this.busy || !entry?.unrecorded || !entry.rememberable) return;
+    if (this.busy || !this.readySession(entry) || !entry.unrecorded || !entry.rememberable) return;
     this.action = "remember";
     this.note = null;
     cx.notify();
@@ -600,6 +670,7 @@ export default class Revive extends View {
   }
 
   setAuto(entry, on, cx) {
+    if (this.busy || !this.readySession(entry)) return;
     this.note = null;
     cx.spawn(async (cx) => {
       const r = await engine(["auto", entry.address, on ? "on" : "off"]);
@@ -610,6 +681,7 @@ export default class Revive extends View {
 
   /** omp only: resume with --restore, which goes on with the unfinished turn. */
   setRestore(entry, on, cx) {
+    if (this.busy || !this.readySession(entry)) return;
     this.note = null;
     cx.spawn(async (cx) => {
       const r = await engine(["restore", entry.address, on ? "on" : "off"]);
@@ -958,10 +1030,9 @@ export default class Revive extends View {
     const list = this.snapshotView === "list";
     const naming = this.snapshotView === "name";
     const confirming = this.snapshotView === "detail" && this.deleteId === this.snapshot.id;
-    const body = panelBody("revive-snapshots-" + this.snapshotView, HEADER_H + (confirming ? NOTE_H : 0));
+    const scrollId = "revive-snapshots-" + this.snapshotView;
+    const body = panelBody(scrollId, HEADER_H + (confirming ? NOTE_H : 0));
     const footer = panelFooter(t)
-      .child(button(t, "snapshot-back", list ? "Back" : "Snapshots", (_e, cx) => this.backFromSnapshot(cx),
-        { kind: "ghost", icon: "back", disabled: busy }))
       .when(!naming, el => el.child(button(t, "snapshot-refresh", "Refresh", (_e, cx) => this.refreshSnapshots(cx),
         { kind: "ghost", small: true, icon: "refresh", hint: "R", disabled: busy || !!this.deleteId })))
       .child(div().flex_1());
@@ -991,7 +1062,7 @@ export default class Revive extends View {
       }
       if (!available && !busy) body.child(hint(t, "Start or remember a local session to save a snapshot.", t.muted));
       footer.child(hint(t, "Saved on this computer", t.muted));
-      return panelLayout(t, title, body, footer);
+      return panelLayout(t, title, body, footer, scrollId);
     }
     if (naming) {
       const candidates = this.entries.filter(snapshotCandidate);
@@ -1009,7 +1080,7 @@ export default class Revive extends View {
       body.child(hint(t, "Revive checks sessions again when you save. Conversation text stays with each agent.", t.muted));
       footer.child(button(t, "snapshot-save", busy ? "Saving…" : "Save snapshot", (_e, cx) => this.saveSnapshot(cx),
         { kind: "solid", icon: "layers", disabled: busy || !candidates.length }));
-      return panelLayout(t, title, body, footer);
+      return panelLayout(t, title, body, footer, scrollId);
     }
     const { id, name, created, entries } = this.snapshot;
     const title = v_flex().flex_none()
@@ -1020,7 +1091,7 @@ export default class Revive extends View {
     for (const [i, entry] of entries.entries()) body.child(this.snapshotSession(t, entry, i));
     footer.child(button(t, "snapshot-restore", busy ? "Working…" : "Restore snapshot", (_e, cx) => this.restoreSelectedSnapshot(cx),
       { kind: "solid", icon: "logo", disabled: busy || !!this.deleteId || !localSpace() }));
-    return panelLayout(t, title, body, footer);
+    return panelLayout(t, title, body, footer, scrollId);
   }
 
   snapshotTrash(t, id, name) {
@@ -1039,7 +1110,7 @@ export default class Revive extends View {
     return h_flex().flex_none().items_center().gap(8).flex_wrap()
       .child(div().flex_1().child(hint(t, "Delete this snapshot? Your sessions will stay intact.", t.foreground)))
       .child(button(t, "keep-" + id, "Cancel", (_e, cx) => { this.deleteId = null; cx.notify(); },
-        { small: true, disabled: this.snapshotBusy }))
+        { small: true, hint: "Esc", disabled: this.snapshotBusy }))
       .child(button({ ...t, accent: t.ansi1, accent_foreground: t.background }, "confirm-" + id, "Delete",
         (_e, cx) => this.deleteSnapshot(id, cx), { kind: "solid", small: true, disabled: this.snapshotBusy }));
   }
@@ -1053,7 +1124,7 @@ export default class Revive extends View {
     const pending = result && this.snapshotTokens?.[index];
     const color = !message ? t.muted : result === "requested" ? t.accent : result === "already-running" ? t.ansi2
       : result === "open-failed" || result === "check-failed" ? t.ansi1 : t.ansi3;
-    return panelCard(t)
+    return panelCard(t).py(9).gap(5)
       .child(h_flex().items_center().gap(10)
         .child(this.agentTile(t, agent, 32))
         .child(v_flex().flex_1().min_w(0).gap(3)
@@ -1144,8 +1215,7 @@ export default class Revive extends View {
     const view = this.dashboard;
     const { rows, filter, busy, pending, results } = view;
     const disabled = busy || !!view.error || !localSpace();
-    const back = button(t, "recovery-back", pending ? "Cancel" : "Back", (_e, cx) => this.backFromRecovery(cx), { small: true, disabled: busy });
-    const top = h_flex().items_center().gap(8).px(20).pb(12).child(back);
+    const top = h_flex().items_center().gap(8).px(20).pb(12);
     const body = v_flex().id(pending ? "confirm-scroll" : "recovery-scroll").min_h(0)
       .max_h(listMaxH(82) ?? 450).overflow_y_scroll().px(20).pb(16).gap(6);
     let filters;
@@ -1242,6 +1312,7 @@ export default class Revive extends View {
       if (this.dashboard) this.backFromRecovery(cx);
       else if (this.deleteId && !this.snapshotBusy) { this.deleteId = null; cx.notify(); }
       else if (this.snapshotView) this.backFromSnapshot(cx);
+      else if (this.page === "updates") this.showSessions(cx);
       else this.close();
       return;
     }
@@ -1252,6 +1323,16 @@ export default class Revive extends View {
     if (k === "r") { this.load(cx); return; }
     if (this.dashboard) return;
     if (k === "m") { this.openMessages(cx); return; }
+    if (k === "up" || k === "down" || /^[1-9]$/.test(k)) {
+      cx.stop_propagation();
+      const rows = this.sessionRows();
+      const index = rows.indexOf(entry);
+      const next = k === "up" ? (index <= 0 ? rows.length - 1 : index - 1)
+        : k === "down" ? (index + 1) % rows.length : Number(k) - 1;
+      this.selectSession(rows[next], cx);
+      return;
+    }
+    if (!this.readySession(entry)) return;
     if (k === "w" && !this.busy) { this.previewWorktree(entry, cx); return; }
     if (!entry?.rec) return;
     if (k === "f") this.fork(entry, "right", cx);
@@ -1276,26 +1357,29 @@ export default class Revive extends View {
 
   header(t) {
     const busy = this.busy || this.snapshotBusy;
-    if (this.page === "messages") return h_flex().items_center().px(20).py(18)
-      .child(div().flex_1().text_size(14).font_medium().text_color(t.foreground).child("Reboot messages"))
-      .child(button(t, "messages-back", "Back", (_e, cx) => this.back(cx), { kind: "outline", small: true, hint: "Esc" }));
+    if (this.page === "messages") return h_flex().items_center().gap(10).px(20).py(14)
+      .child(icon("logo", 25, t.accent))
+      .child(div().text_size(17).font_semibold().text_color(t.foreground).child("Revive"))
+      .child(div().text_color(t.dim).child("/"))
+      .child(div().flex_1().text_size(15).font_medium().text_color(t.foreground).child("Reboot messages"))
+      .child(button(t, "messages-back", "Back", (_e, cx) => this.back(cx), { icon: "back", small: true, hint: "Esc" }));
     const canClose = !this.dashboard?.busy && !this.snapshotBusy;
-    return h_flex().flex_none().items_center().gap(12).px(20).py(18)
-      .child(div().size(38).flex_none().rounded(11).bg(alpha(t.accent, "20")).flex().items_center().justify_center()
-        .child(icon("logo", 22, t.accent)))
-      .child(v_flex().flex_1().min_w(0).gap(3)
-        .child(h_flex().gap(8).items_center()
-          .child(div().text_size(16).font_semibold().text_color(t.foreground).child("Revive"))
-          .child(div().px(6).py(1).rounded(5).bg(t.raised).border_1().border_color(t.border)
-            .font_family(MONO).text_size(10.5).text_color(t.muted).child("v" + VERSION)))
-        .child(this.sessionSummary(t)))
+    return h_flex().flex_none().items_center().gap(10).px(20).py(14)
+      .child(icon("logo", 25, t.accent))
+      .child(div().text_size(18).font_semibold().text_color(t.foreground).child("Revive"))
+      .child(div().text_size(11).text_color(t.muted).child("v" + VERSION))
+      .child(div().flex_1().min_w(0).ml(8).child(this.sessionSummary(t)))
       .when(!this.dashboard, row => row.child(h_flex().items_center().gap(8)
         .child(button(t, "recovery-open", "Recovery", (_e, cx) => this.showRecovery(cx),
           { small: true, icon: "pulse", disabled: busy }))
         .child(button(t, "snapshot-list", "Snapshots", (_e, cx) => this.showSnapshots(cx),
           { small: true, icon: "layers", disabled: busy || this.snapshotView === "list" }))))
+      .when(!!this.dashboard, bar => bar.child(button(t, "recovery-back", this.dashboard.pending ? "Cancel" : "Back",
+        (_e, cx) => this.backFromRecovery(cx), { icon: "back", hint: "Esc", small: true, disabled: !canClose })))
+      .when(!!this.snapshotView, bar => bar.child(button(t, "snapshot-back", "Back",
+        (_e, cx) => this.backFromSnapshot(cx), { icon: "back", hint: this.deleteId ? null : "Esc", small: true, disabled: busy })))
       .child(h_flex().id("close").size(28).rounded(7).items_center().justify_center()
-        .accessibility_label("Close Revive").tooltip(this.dashboard || this.snapshotView ? "Close Revive" : "Close Revive (Esc)")
+        .accessibility_label("Close Revive").tooltip(this.dashboard || this.snapshotView || this.page === "updates" ? "Close Revive" : "Close Revive (Esc)")
         .when(canClose, el => el.cursor_pointer().hover(s => s.bg(t.hover)))
         .on_click(() => { if (canClose) this.close(); })
         .child(icon("close", 16, t.muted)));
@@ -1358,9 +1442,56 @@ export default class Revive extends View {
 
   updatePreferences(t) {
     const automatic = this.update?.autoEnabled?.() === true;
-    return h_flex().flex_none().mx(20).mb(8).gap(8).items_center()
-      .child(div().flex_1().min_w(0).text_size(11.5).text_color(t.dim).child("Automatic updates install stable releases while Revive is open."))
-      .child(button(t, "update-auto", automatic ? "Auto-update: On" : "Auto-update: Off", (_e, cx) => this.toggleAutomatic(cx), { small: true, disabled: !localSpace() }));
+    return button(t, "update-auto", automatic ? "Auto-update: On" : "Auto-update: Off",
+      (_e, cx) => { this.page = "updates"; cx.notify(); }, { small: true, icon: "download", disabled: this.busy })
+      .tooltip("Version information and automatic updates");
+  }
+
+  showSessions(cx) {
+    this.page = "sessions";
+    this.handle.focus();
+    cx.notify();
+  }
+
+  checkRelease(cx) {
+    if (this.checkingRelease) return;
+    this.checkingRelease = true;
+    cx.notify();
+    cx.spawn(async ctx => {
+      try { await this.update.check({ manual: true }); }
+      finally { this.checkingRelease = false; ctx.notify(); }
+    });
+  }
+
+  updatesPanel(t) {
+    const { tag, disabled, failed } = this.update.releaseInfo();
+    const automatic = this.update.autoEnabled();
+    const same = tag && !newer(tag, VERSION) && !newer(VERSION, tag);
+    const info = disabled ? "Release checks are off." : this.checkingRelease ? "Checking for updates…"
+      : failed ? "Could not verify the latest release." : !tag ? "No release information yet."
+      : same ? "You’re up to date." : newer(tag, VERSION) ? "A newer release is available."
+      : "Installed version is newer than the last known release.";
+    const version = (label, value) => h_flex().items_center().gap(12)
+      .child(div().flex_1().text_size(12).text_color(t.muted).child(label))
+      .child(div().text_size(12).text_color(t.foreground).child(value));
+    return v_flex().gap(16).flex_none()
+      .child(h_flex().items_center()
+        .child(div().flex_1().font_semibold().text_size(22).text_color(t.foreground).child("Updates"))
+        .child(button(t, "updates-back", "Back", (_e, cx) => this.showSessions(cx), { icon: "back", hint: "Esc", small: true })))
+      .child(h_flex().items_center().gap(10)
+        .child(div().flex_1().text_size(13).text_color(t.foreground).child("Automatic updates"))
+        .child(toggle(t, "updates-switch", automatic, (_e, cx) => { if (localSpace()) this.toggleAutomatic(cx); }))
+        .when(!localSpace(), el => el.opacity(0.5)))
+      .child(hint(t, localSpace() ? "Install stable releases automatically while Revive is open." : "Switch to a local space to change updates.", t.muted))
+      .child(divider(t))
+      .child(v_flex().gap(10)
+        .child(version("Installed version", "v" + VERSION))
+        .child(version("Last known release", tag ? "v" + tag.replace(/^v/, "") : "—")))
+      .child(hint(t, info, failed ? t.ansi3 : t.muted))
+      .child(h_flex().gap(14).items_center()
+        .child(button(t, "updates-check", "Check for updates", (_e, cx) => this.checkRelease(cx),
+          { icon: "refresh", small: true, disabled: disabled || this.checkingRelease }))
+        .child(link(t, "updates-releases", "Release notes", (_e, cx) => cx.open_url(RELEASES), t.accent)));
   }
 
   startUpdate(cx, command, tag, automatic = false) {
@@ -1464,23 +1595,27 @@ export default class Revive extends View {
       stuck?.needs ? `It ran with ${stuck.needs.join(", ")}, which Revive doesn't carry. ${stuck.needs.some((n) => !n.startsWith("-")) ? "Set it in a shell" : "Fill in the folder"} and run:` : null,
     ].filter(Boolean);
     const branch = entry.worktree?.branch;
-    return v_flex().gap(13).p(16).rounded(12).bg(t.raised).border_1().border_color(alpha(t.accent, "66"))
-      .child(h_flex().gap(12).items_center()
-        .child(this.agentTile(t, rec.agent, 40))
-        .child(v_flex().flex_1().min_w(0).gap(4)
-          .child(h_flex().min_w(0).gap(9).items_center()
-            .child(div().flex_none().text_size(15).font_semibold().text_color(t.foreground).child(agent?.name ?? rec.agent))
-            .child(div().flex_none().text_size(11).font_family(MONO).text_color(t.muted).child(shortId(rec.session)))
-            .when(!!branch, row => row.child(h_flex().min_w(0).items_center().gap(6).rounded(6).px(8).py(2).bg(alpha(t.accent, "16"))
-              .child(icon("branch", 13, t.accent))
-              .child(div().truncate().font_family(MONO).text_size(11).text_color(t.accent).tooltip(branch)
-                .child(branch === "HEAD" ? "Detached HEAD" : branch)))))
-          .when(!!rec.cwd, el => el.child(pathLine(t, rec.cwd))))
+    const { name, context } = sessionLabel(entry);
+    return v_flex().flex_none().gap(11)
+      .child(h_flex().gap(9).items_center()
+        .child(this.agentTile(t, rec.agent, 32))
+        .child(div().text_size(15).font_semibold().text_color(t.foreground).child(agent?.name ?? rec.agent))
+        .child(div().flex_1().min_w(0).truncate().text_size(11).font_family(MONO).text_color(t.muted).child(shortId(rec.session)))
         .child(status(t, state)))
+      .child(v_flex().mt(12).gap(4)
+        .child(div().truncate().font_family(MONO).text_size(11).text_color(t.muted).tooltip(context).child(context))
+        .child(div().truncate().text_size(30).text_color(t.foreground).font_semibold().tooltip(name).child(name)))
+      .when(!!branch, el => el.child(h_flex().min_w(0).items_center().gap(7)
+        .child(icon("branch", 14, t.accent))
+        .child(div().truncate().font_family(MONO).text_size(11.5).text_color(t.accent).tooltip(branch)
+          .child(branch === "HEAD" ? "Detached HEAD" : branch))))
+      .when(!!rec.cwd, el => el.child(pathLine(t, rec.cwd)))
+      .when(!!entry.resumed, el => el.child(hint(t, "Resumed " + ago(entry.resumed), t.muted)))
       .when(!!rec.flags?.length, el => el.child(flagChips(t, rec.flags)))
       .when(notes.length > 0, el => el.child(v_flex().gap(4).children(notes.map(n => hint(t, n, t.muted)))))
       .when(Boolean(byHand), el => el.child(div().px(10).py(8).rounded(8).bg(t.background).border_1().border_color(t.border)
         .font_family(MONO).text_size(10.5).text_color(t.foreground).child(byHand)))
+      .child(divider(t).mt(10).mb(4))
       .when(NEEDS_YOU.has(state), el => el.child(h_flex().gap(8).flex_wrap()
         .child(button(t, "resume-here", this.action === "resume" ? "Resuming…" : "Resume", (_e, cx) => this.resume(entry, cx),
           { kind: "solid", icon: "logo", hint: "↵", disabled: this.busy || Boolean(stuck) }))
@@ -1489,12 +1624,20 @@ export default class Revive extends View {
           notify({ title: "Copied", body: byHand, level: "success", timeout: 2500 });
         }, { icon: "copy" })))))
       .when(showForks, el => el.child(this.forkActions(t, entry, !forkReady)))
-      .when(remembers, el => el.child(divider(t)).child(h_flex().gap(12).items_center()
+      .when(!entry.unrecorded, el => el.child(h_flex().items_center().gap(9).h(30)
+        .child(hint(t, "Auto-resume", t.muted))
+        .child(toggle(t, "session-auto", !!rec.auto, (_e, cx) => this.setAuto(entry, !rec.auto, cx)))
+        .when(canRestore(rec.agent), bar => bar.child(hint(t, "Continue", t.muted))
+          .child(toggle(t, "session-restore", !!rec.restore, (_e, cx) => this.setRestore(entry, !rec.restore, cx))))
+        .child(div().flex_1()).child(this.focusButton(t, entry))))
+      .when(entry.unrecorded && !remembers, el => el.child(h_flex().child(this.focusButton(t, entry))))
+      .when(remembers, el => el.child(h_flex().gap(12).items_center()
         .child(div().flex_1().min_w(0).child(hint(t, entry.native
           ? nativeSessionNote(entry)
           : "Remember this session to recover it after a restart.", t.muted)))
         .child(button(t, "remember-here", this.action === "remember" ? "Remembering…" : "Remember", (_e, cx) => this.remember(entry, cx),
-          { small: true, icon: "bookmark", disabled: this.busy || !rememberable }))));
+          { small: true, icon: "bookmark", disabled: this.busy || !rememberable }))
+        .child(this.focusButton(t, entry))));
   }
 
   forkActions(t, entry, blocked) {
@@ -1502,7 +1645,7 @@ export default class Revive extends View {
     const action = (place, label, key) => button(t, "fork-" + place, this.checking?.place === place ? "Checking…" : label,
       (_e, cx) => this.fork(entry, place, cx),
       { kind: running && place === "right" ? "solid" : "outline", icon: "fork-" + place, hint: key, disabled: blocked || this.busy })
-      .px(10).gap(7);
+      .px(8).gap(6);
     const showWorktree = running && (AGENTS[entry.rec.agent]?.worktreeFork || entry.worktree?.id);
     const worktreeDisabled = this.busy || !entry.worktree?.id || !localSpace();
     return h_flex().gap(8).items_center().flex_wrap()
@@ -1510,8 +1653,8 @@ export default class Revive extends View {
       .child(action("down", "Below", "D"))
       .child(action("tab", "New tab", "T"))
       .when(!!showWorktree && (!entry.worktree?.review || !!entry.worktree?.id), row => row.child(
-        button(t, "fork-worktree", "Fork into Worktree", (_e, cx) => this.previewWorktree(entry, cx, false),
-          { icon: "branch", hint: worktreeDisabled ? null : "W", disabled: worktreeDisabled }).px(10).gap(7)));
+        button(t, "fork-worktree", "Worktree", (_e, cx) => this.previewWorktree(entry, cx, false),
+          { icon: "branch", hint: worktreeDisabled ? null : "W", disabled: worktreeDisabled }).px(8).gap(6)));
   }
 
   /** An active agent whose conversation couldn't be identified. */
@@ -1534,54 +1677,52 @@ export default class Revive extends View {
       .child(hint(t, why, t.muted));
   }
 
-  focusedHeading(t, entry) {
-    const where = [entry?.where, entry?.address].filter(Boolean).join("  ·  ");
-    return section(t, "FOCUSED TERMINAL")
-      .when(!!where, row => row.child(div().flex_1().min_w(0).text_right().truncate()
-        .text_size(11.5).text_color(t.muted).tooltip(where).child(where)));
+  focusSession(entry) {
+    if (this.busy || !localSpace() || entry.address !== this.focus || !this.current()) return;
+    this.close();
+    run("pane.focus", { terminal: entry.address });
   }
 
-  sessionGroup(t, entries, needs, continueCol) {
-    const list = v_flex().flex_none().rounded(11).border_1().border_color(needs ? alpha(t.ansi3, "55") : t.border)
-      .bg(needs ? alpha(t.ansi3, "0b") : t.raised);
-    for (const [i, entry] of entries.entries()) {
-      if (i) list.child(divider(t).mx(12));
-      list.child(this.row(t, entry, (needs ? "n" : "r") + i, continueCol));
+  focusButton(t, entry) {
+    return button(t, "focus-selected", "Focus", () => this.focusSession(entry), { icon: "terminal", kind: "ghost", small: true, disabled: this.busy || !localSpace() });
+  }
+
+  picker(t, rows) {
+    const selectable = !this.busy && localSpace();
+    const list = v_flex().id("session-picker").size_full().overflow_y_scroll().gap(5)
+      .when(!!this.pickerScroll, el => el.track_scroll(this.pickerScroll));
+    for (const entry of rows) {
+      const { name, context } = sessionLabel(entry);
+      const key = entry.rec?.agent ?? entry.live;
+      const active = entry.address === this.focus;
+      const state = STATE[entry.state];
+      const color = state?.color(t) ?? t.muted;
+      const detail = [AGENTS[key]?.name ?? key, entry.address].filter(Boolean).join("  /  ");
+      list.child(h_flex().id("session-" + entry.address).flex_none().h(63).px(9).gap(10).items_center()
+        .rounded(9).border_1().border_color(active ? alpha(t.accent, "52") : t.background)
+        .bg(active ? alpha(t.accent, "22") : t.background)
+        .when(selectable, el => el.cursor_pointer().hover(s => s.bg(active ? alpha(t.accent, "30") : t.hover)))
+        .tooltip(context + " · Double-click to focus")
+        .on_click((e, cx) => {
+          if (e.click_count === 2 && this.focus === entry.address) this.focusSession(entry);
+          else this.selectSession(entry, cx);
+        })
+        .child(this.agentTile(t, key, 32))
+        .child(v_flex().flex_1().min_w(0).gap(3)
+          .child(div().truncate().text_size(13).font_semibold().text_color(active ? t.accent : t.foreground).child(name))
+          .child(div().truncate().text_size(11).text_color(t.muted).child(detail)))
+        .child(h_flex().items_center().gap(5).flex_none()
+          .child(entry.state === "running" ? div().size(6).rounded(3).bg(color) : icon("alert", 13, color))
+          .child(div().text_size(11).text_color(color).child(state?.word ?? "Untracked"))));
     }
-    return v_flex().flex_none()
-      .child(section(t, needs ? "NEEDS ATTENTION" : "OTHER SESSIONS", entries.length, needs ? t.ansi3 : t.muted))
-      .child(list);
-  }
-
-
-  row(t, entry, i, continueCol = false) {
-    const { rec, state } = entry;
-    const agent = AGENTS[rec.agent];
-    const needs = NEEDS_YOU.has(state);
-    return h_flex().id(`row-${i}`).h(58).px(13).gap(12).items_center().rounded(10).cursor_pointer()
-      .hover((s) => s.bg(t.hover))
-      .on_click(() => { this.close(); run("pane.focus", { terminal: entry.address }); })
-      .child(this.agentTile(t, rec.agent, 32))
-      .child(v_flex().flex_1().min_w(0).gap(2)
-        .child(h_flex().gap(8).items_center()
-          .child(div().text_size(13).font_semibold().text_color(t.foreground).child(agent?.name ?? rec.agent))
-          .child(div().text_size(10.5).font_family(MONO).text_color(t.dim).child(shortId(rec.session))))
-        .child(div().truncate().text_size(11.5).text_color(t.muted)
-          .child([entry.where ?? tilde(rec.cwd) ?? entry.address, rec.resumed ? `resumed ${ago(rec.resumed)}` : null].filter(Boolean).join(" · "))))
-      .child(status(t, state))
-      .when(!entry.unrecorded && canRestore(rec.agent), (el) => el.child(h_flex().flex_none().gap(8).items_center()
-        .child(div().text_size(11.5).text_color(t.dim).child("Continue"))
-        .child(toggle(t, `restore-${i}`, Boolean(rec.restore), (_e, cx) => this.setRestore(entry, !rec.restore, cx)))))
-      .when(continueCol && !entry.unrecorded && !canRestore(rec.agent), (el) => el.child(h_flex().flex_none().gap(8).items_center().invisible()
-        .child(div().text_size(11.5).child("Continue"))
-        .child(div().flex_none().w(32).h(18))))
-      .when(!entry.unrecorded, (el) => el.child(h_flex().flex_none().gap(8).items_center()
-        .child(div().text_size(11.5).text_color(t.dim).child("Auto"))
-        .child(toggle(t, `auto-${i}`, Boolean(rec.auto), (_e, cx) => this.setAuto(entry, !rec.auto, cx)))))
-      .when(Boolean(entry.unrecorded), (el) => el.child(div().flex_none().text_size(11.5).text_color(t.dim).child(entry.native ? "Herdr Core" : "not remembered")))
-      .when(Boolean(entry.unrecorded) && Boolean(entry.rememberable), (el) => el
-        .child(button(t, `remember-${i}`, "Remember", (_e, cx) => this.remember(entry, cx), { kind: "ghost", small: true, disabled: this.busy })))
-      .when(needs, (el) => el.child(button(t, `resume-${i}`, "Resume", (_e, cx) => this.resume(entry, cx), { kind: "solid", small: true, hint: null, disabled: this.busy || Boolean(unresumable(rec)) })));
+    return v_flex().w(290).flex_none().h_full().bg(t.background).p(12).gap(5)
+      .child(h_flex().items_center().gap(8).px(10).py(9)
+        .child(div().text_size(13).text_color(t.foreground).font_semibold().child("Sessions"))
+        .child(div().px(6).rounded(5).bg(t.raised).text_size(11).text_color(t.muted).child(String(rows.length))))
+      .child(div().relative().flex_1().min_h(0).child(list)
+        .child(Scrollbar.vertical("session-picker").absolute().inset_0()))
+      .child(h_flex().px(10).py(6).items_center().gap(5)
+        .child(kbd(t, "↑")).child(kbd(t, "↓")).child(hint(t, "Select · Double-click to focus", t.muted)));
   }
 
   /** Nothing remembered anywhere and no agent in the focused terminal. */
@@ -1589,13 +1730,13 @@ export default class Revive extends View {
     const s = this.setup ?? {};
     const installed = Object.keys(AGENTS).filter((k) => s[k] !== null && s[k] !== undefined);
     const shown = installed.slice(0, 4);
-    return v_flex().items_center().gap(16).px(42).py(32)
+    return v_flex().flex_grow(1).flex_shrink(0).justify_center().items_center().gap(16).px(24).py(12)
       .child(div().size(52).rounded(16).bg(alpha(t.accent, "18")).border_1().border_color(alpha(t.accent, "30")).flex().items_center().justify_center()
         .child(icon("terminal", 24, t.accent)))
       .child(v_flex().items_center().gap(6)
         .child(div().text_size(16).font_semibold().text_color(t.foreground).child("No sessions yet"))
         .child(div().text_size(12.5).line_height(1.5).text_color(t.muted).text_center()
-          .child("Start an agent in a local terminal and send a message. Your sessions will appear here for recovery, snapshots and forks.")))
+          .child("Start an agent in a local terminal and send your first message to see the session here.")))
       .when(shown.length > 0, (el) => el.child(h_flex().gap(8).items_center().flex_wrap().justify_center()
         .children(shown.map((k) => h_flex().gap(6).items_center().h(26).px(9).rounded(13).bg(t.raised).border_1().border_color(t.border)
           .child(this.agentTile(t, k, 16)).child(div().text_size(11.5).text_color(t.muted).child(AGENTS[k].name))))
@@ -1612,8 +1753,8 @@ export default class Revive extends View {
       .when(Boolean(this.msgs?.postOn), (el) => el.child(div().size(6).rounded(3).bg(t.ansi2)));
     const refresh = button(t, "refresh", "Refresh", (_e, cx) => this.load(cx),
       { kind: "ghost", small: true, icon: "refresh", hint: "R", disabled: this.busy || this.loading });
-    const bar = h_flex().flex_none().gap(12).items_center().px(20).py(11).border_t_1().border_color(t.border);
-    if (!s) return bar.child(div().flex_1()).child(messagesKey).child(refresh);
+    const bar = h_flex().flex_none().gap(6).items_center().px(16).py(11).border_t_1().border_color(t.border);
+    if (!s) return bar.child(div().flex_1()).child(messagesKey).child(refresh).child(this.updatePreferences(t));
 
     const shells = Object.entries(s.shell ?? {}).filter(([, on]) => on).map(([name]) => name);
     // One entry per agent: true, false, or null when that agent isn't installed.
@@ -1629,7 +1770,7 @@ export default class Revive extends View {
         .child(div().text_size(12).font_medium().text_color(t.foreground).child("Ready"))
         .child(div().truncate().text_size(11.5).text_color(t.muted)
           .child([`${agents.length} agent${agents.length === 1 ? "" : "s"}`, ...shells].join("  ·  "))))
-        .child(messagesKey).child(refresh);
+        .child(messagesKey).child(refresh).child(this.updatePreferences(t));
     }
 
     return bar.py(12).border_color(alpha(t.ansi3, "40")).bg(alpha(t.ansi3, "12"))
@@ -1637,7 +1778,7 @@ export default class Revive extends View {
       .child(v_flex().flex_1().min_w(0).gap(1)
         .child(div().text_size(12).font_medium().text_color(t.foreground).child("Setup isn't complete"))
         .child(div().truncate().text_size(11.5).text_color(t.muted).tooltip(missing.join(" · ")).child(missing.join(" · "))))
-      .child(messagesKey).child(refresh)
+      .child(messagesKey).child(refresh).child(this.updatePreferences(t))
       .child(button(t, "install", this.action === "install" ? "Installing…" : "Install", (_e, cx) => this.install(cx), { kind: "solid", small: true, disabled: this.busy }));
   }
 
@@ -1726,37 +1867,36 @@ export default class Revive extends View {
         .child(div().flex_none().h(1).bg(t.border))
         .child(this.messagesPage(t));
     }
-    const others = this.entries.filter((e) => e.rec && e.address !== this.focus);
-    const needs = others.filter((e) => NEEDS_YOU.has(e.state));
-    const rest = others.filter((e) => !NEEDS_YOU.has(e.state));
+    const rows = this.sessionRows();
     const mine = this.current();
-    const savedWorktree = mine?.worktree?.review;
-    const nothing = !this.loading && !others.length && !mine?.rec && !savedWorktree && !AGENTS[mine?.live] && !this.focus?.includes("/");
+    const nothing = !this.loading && !rows.length && !this.focus?.includes("/");
     const latest = this.update?.available() ?? null;
     const updateVisible = Boolean(latest || this.updateStarting || this.updateJob);
     const back = cameBack(this.entries, { seen: shared(CAME_BACK_SEEN) });
-    const listH = listMaxH(UPDATE_PREF_H + (this.note ? NOTE_H : 0) + (updateVisible ? UPDATE_H : 0) + (back.list.length ? CAME_BACK_H : 0));
-    // When an omp row shows Continue, the other rows keep its room, so the states line up.
-    const continueCol = [...needs, ...rest].some((e) => !e.unrecorded && canRestore(e.rec.agent));
+    const reserved = (this.note ? NOTE_H : 0) + (updateVisible ? UPDATE_H : 0) + (back.list.length ? CAME_BACK_H : 0);
+    const height = Math.min(listMaxH(reserved) ?? 400, Math.max(380, rows.length * 68 + 104), 540);
+    const pending = this.loadedFocus !== this.focus;
+    const scrollId = this.page === "updates" ? "updates-scroll" : "revive-scroll";
+    const details = v_flex().id(scrollId).size_full().overflow_y_scroll().p(22).gap(10);
+    if (this.page === "updates") details.child(this.updatesPanel(t));
+    else if (this.note?.from === "list") details.child(this.emptyCard(t, "Sessions unavailable", "Press R to retry."));
+    else if (nothing) details.child(this.emptyState(t));
+    else if (pending) details.child(this.emptyCard(t, "Checking session…", null));
+    else {
+      details.child(this.focusedCard(t));
+      if (mine?.worktree?.review && localSpace()) details.child(button(t, "worktree-review", "Review worktree fork",
+        (_e, cx) => this.previewWorktree(mine, cx, true), { disabled: this.busy, hint: this.busy || mine.worktree.id ? null : "W" }));
+    }
     return v_flex().id("revive").track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))
       .w_full().bg(t.popover)
       .child(this.header(t))
       .when(back.list.length > 0, (el) => el.child(this.cameBackStrip(t, back)))
-      .child(this.updatePreferences(t))
       .when(updateVisible, (el) => el.child(this.updateStrip(t, latest)))
-      .child(div().flex_none().h(1).bg(t.border))
-      // overflow_y_scrollbar() wraps the area, so its max_h never bounded the part that scrolls:
-      // the area itself scrolls, with a Scrollbar laid over it that drives it by id.
-      .child(div().relative().min_h(0).flex_shrink(1).child(v_flex().id("revive-scroll").when(listH !== null, (el) => el.max_h(listH)).min_h(0).overflow_y_scroll()
-        .when(nothing, (el) => el.child(this.emptyState(t)))
-        .when(!nothing, (el) => el.child(v_flex().px(20).pt(2).pb(14)
-          .child(this.focusedHeading(t, mine))
-          .child(this.focusedCard(t))
-          .when(Boolean(savedWorktree) && localSpace(), el => el.child(button(t, "worktree-review", "Review worktree fork",
-            (_e, cx) => this.previewWorktree(mine, cx, true), { disabled: this.busy, hint: this.busy || mine.worktree.id ? null : "W" })))
-          .when(needs.length > 0, b => b.child(this.sessionGroup(t, needs, true, continueCol)))
-          .when(rest.length > 0, b => b.child(this.sessionGroup(t, rest, false, continueCol))))))
-        .child(Scrollbar.vertical("revive-scroll").absolute().inset_0()))
+      .child(divider(t))
+      .child(h_flex().h(height).min_h(0)
+        .when(rows.length > 0, el => el.child(this.picker(t, rows)).child(div().w(1).bg(t.border)))
+        .child(div().relative().flex_1().min_w(0).h_full().child(details)
+          .child(Scrollbar.vertical(scrollId).absolute().inset_0())))
       .when(Boolean(this.note), (el) => el.child(div().flex_none().mx(20).mb(12).px(10).py(8).rounded(8).text_size(11.5)
         .bg(alpha(this.note.level === "error" ? t.ansi1 : t.foreground, "14"))
         .text_color(this.note.level === "error" ? t.ansi1 : t.muted).child(this.note.text)))
