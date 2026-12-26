@@ -198,3 +198,13 @@ test("dismissed releases and foreign-repository preferences never auto-install",
   assert.equal(u.autoEnabled(), false);
   assert.equal(u.claimAuto(), null);
 });
+
+
+test("CLI rollback or automatic restoration disables auto-update once per operation", async () => {
+  const { u } = fake(); await u.check(); u.setAuto(true);
+  const rollback = { id: "restore", operation: "rollback", status: "complete" };
+  u.observeJob(rollback); assert.equal(u.autoEnabled(), false);
+  u.setAuto(true); u.observeJob(rollback); assert.equal(u.autoEnabled(), true, "explicit choice after observing the same rollback is respected");
+  u.observeJob({ id: "failed-auto", operation: "update", status: "failed", rolledBack: true });
+  assert.equal(u.autoEnabled(), false);
+});

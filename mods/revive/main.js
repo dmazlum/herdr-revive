@@ -1330,7 +1330,7 @@ export default class Revive extends View {
     cx.spawn(async (cx) => {
       try {
         const r = await engine(["update-status"]);
-        if (r.ok) { this.updateJob = JSON.parse(r.out); this.updateStatusKnown = true; this.maybeAutoUpdate(cx); cx.notify(); }
+        if (r.ok) { this.updateJob = JSON.parse(r.out); this.update.observeJob?.(this.updateJob); this.updateStatusKnown = true; this.maybeAutoUpdate(cx); cx.notify(); }
       } catch { /* the mod may briefly be moving; the next poll will retry */ }
       finally { this.updateReading = false; }
     });

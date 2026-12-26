@@ -59,6 +59,10 @@ export function updater({ shared, setShared, fetch, now = () => Date.now(), chec
       if (enabled === true && !check) return;
       save(enabled === true ? { auto: true, off: false } : { auto: false });
     },
+    /** The CLI can also restore or recover; don't immediately reinstall its old target. */
+    observeJob(job) {
+      if (job?.id && (job.operation === "rollback" || job.rolledBack === true) && state().rollbackSeen !== job.id) save({ auto: false, rollbackSeen: job.id });
+    },
     /** Reserve one automatic attempt per release across copies of the dialog. */
     claimAuto() {
       const release = available();

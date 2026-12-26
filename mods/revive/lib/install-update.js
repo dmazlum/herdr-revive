@@ -155,7 +155,7 @@ export async function replaceMod({ target, stage, backup, expected, desired, che
   } catch (error) {
     try { if (moved) rename(target, stage); rename(backup, target); }
     catch (restore) { throw Error(`Update failed; automatic rollback also failed. Backup: ${backup}. ${restore.message}`); }
-    throw Error(`Previous version restored: ${error.message}`);
+    throw Object.assign(Error(`Previous version restored: ${error.message}`), { rolledBack: true });
   }
 }
 
@@ -199,7 +199,7 @@ async function worker(target, appHome, id) {
     const missing = await replaceMod({ target: p.target, stage, backup, expected: s.installed, desired: semver(s.tag) });
     writeState(p, { ...s, pid: process.pid, status: "complete", backup: id, rollbackVersion: s.installed, message: `Revive ${semver(s.tag)} is installed.${missing.length ? " Review Install for unconfigured agents." : ""}` });
   } catch (e) {
-    writeState(p, { ...s, pid: process.pid, status: "failed", message: String(e.message ?? e) });
+    writeState(p, { ...s, pid: process.pid, status: "failed", rolledBack: e.rolledBack === true, message: String(e.message ?? e) });
   } finally { releaseLock(p, id); }
 }
 
@@ -227,7 +227,7 @@ export function recoverUpdate(target, appHome) {
     if (existsSync(p.target)) { versionAt(p.target); if (existsSync(failed)) throw Error("Recovery candidate already exists; use manual recovery."); renameSync(p.target, failed); }
     renameSync(backup, p.target);
   } else if (versionAt(p.target) !== s.installed) throw Error("Original installation could not be located.");
-  const result = { ...s, status: "failed", message: "Interrupted update recovered. Previous version restored." };
+  const result = { ...s, status: "failed", rolledBack: true, message: "Interrupted update recovered. Previous version restored." };
   writeState(p, result); releaseLock(p, s.id); return result;
 }
 if (process.argv[1] && resolve(process.argv[1]) === resolve(self)) {
