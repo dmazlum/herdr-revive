@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { blobHash, fetchRelease, releaseFiles, replaceMod, launchUpdate, updateStatus, recoverUpdate } from "../mods/revive/lib/install-update.js";
+import { blobHash, fetchRelease, releaseFiles, replaceMod, launchUpdate, updateStatus, recoverUpdate, checkMod } from "../mods/revive/lib/install-update.js";
 
 const sha = "a".repeat(40), treeSha = "b".repeat(40), tag = "v0.22.0";
 const prefix = "mods/revive/";
@@ -95,6 +95,7 @@ test("an interrupted swap retains the candidate and restores the prior folder", 
   const root = fixture(t), target = mod(join(root, "mods", "revive"), "0.22.0"), dir = join(root, ".revive-updates", "revive");
   const id = "12345678-1234-1234-1234-123456789abc";
   mkdirSync(join(dir, "lock"), { recursive: true });
+  writeFileSync(join(dir, "lock", "owner.json"), JSON.stringify({ id, started: Date.now() - 60_000 }));
   mod(join(dir, id, "previous"), "0.21.0");
   writeFileSync(join(dir, "status.json"), JSON.stringify({ id, status: "running", installed: "0.21.0", tag, operation: "update", started: Date.now() - 60_000 }));
   assert.equal(updateStatus(target, root).status, "interrupted");
@@ -102,4 +103,42 @@ test("an interrupted swap retains the candidate and restores the prior folder", 
   assert.equal(readFileSync(join(target, "main.js"), "utf8"), "0.21.0");
   assert.equal(readFileSync(join(dir, id, "interrupted-candidate", "main.js"), "utf8"), "0.22.0");
   assert.equal(existsSync(join(dir, "lock")), false);
+});
+
+
+test("WSL validates custom Windows mount roots via the host executable", async () => {
+  const calls = [];
+  const folder = "/windows/Users/A Name/.config/herdr-app/mods/revive";
+  await checkMod(folder, { platform: "linux", env: { WSL_DISTRO_NAME: "Ubuntu" }, command: async (bin, args) => {
+    calls.push([bin, args]); return { stdout: "C:\\Users\\A Name\\.config\\herdr-app\\mods\\revive\n" };
+  } });
+  assert.deepEqual(calls, [["wslpath", ["-w", folder]], ["herdr-app.exe", ["check", "C:\\Users\\A Name\\.config\\herdr-app\\mods\\revive"]]]);
+});
+
+test("recovering a dead worker's terminal-state lock never undoes its successful installation", t => {
+  for (const status of ["complete", "failed"]) {
+    const root = fixture(t), version = status === "complete" ? "0.22.0" : "0.21.0", target = mod(join(root, "mods", "revive"), version), dir = join(root, ".revive-updates", "revive");
+    const id = "12345678-1234-1234-1234-123456789abc", started = Date.now() - 60_000;
+    mkdirSync(join(dir, "lock"), { recursive: true }); writeFileSync(join(dir, "lock", "owner.json"), JSON.stringify({ id, started }));
+    const backup = mod(join(dir, id, "previous"), "0.21.0");
+    const journal = { id, started, status, installed: "0.21.0", tag, operation: "update", backup: id };
+    writeFileSync(join(dir, "status.json"), JSON.stringify(journal));
+    assert.equal(updateStatus(target, root).status, "interrupted");
+    assert.equal(recoverUpdate(target, root).status, status);
+    assert.equal(updateStatus(target, root).status, status);
+    assert.equal(readFileSync(join(target, "main.js"), "utf8"), version);
+    assert.equal(readFileSync(join(backup, "main.js"), "utf8"), "0.21.0");
+    assert.equal(existsSync(join(dir, "lock")), false);
+    assert.throws(() => recoverUpdate(target, root), /No interrupted/);
+  }
+});
+
+test("a terminal-state lock still owned by a living worker is never cleared", t => {
+  const root = fixture(t), target = mod(join(root, "mods", "revive"), "0.22.0"), dir = join(root, ".revive-updates", "revive");
+  const id = "12345678-1234-1234-1234-123456789abc", started = Date.now() - 60_000;
+  mkdirSync(join(dir, "lock"), { recursive: true }); writeFileSync(join(dir, "lock", "owner.json"), JSON.stringify({ id, started, pid: process.pid }));
+  mkdirSync(join(dir, id)); writeFileSync(join(dir, "status.json"), JSON.stringify({ id, started, pid: process.pid, status: "complete", tag, installed: "0.21.0" }));
+  assert.equal(updateStatus(target, root).status, "complete");
+  assert.throws(() => recoverUpdate(target, root), /No interrupted/);
+  assert.equal(existsSync(join(dir, "lock")), true);
 });

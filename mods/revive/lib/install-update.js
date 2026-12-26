@@ -97,19 +97,39 @@ function stateAt(p) { try { return readJson(p.state); } catch (e) { if (e.code =
 function validRun(value) { return typeof value === "string" && /^[a-f0-9-]{36}$/.test(value); }
 function backupFor(p, id) { if (!validRun(id)) throw Error("Invalid backup reference."); const dir = join(p.root, id); noLinkDir(dir); return join(dir, "previous"); }
 function pidAlive(pid) { if (!Number.isSafeInteger(pid) || pid <= 0) return false; try { process.kill(pid, 0); return true; } catch (e) { return e.code !== "ESRCH"; } }
+function lockOwner(p) {
+  try { noLinkDir(p.lock); const owner = readJson(join(p.lock, "owner.json")); if (!validRun(owner.id) || !Number.isFinite(owner.started)) throw Error("Invalid update lock."); return owner; }
+  catch (error) { if (error.code === "ENOENT" && !existsSync(p.lock)) return null; throw error; }
+}
+// Atomically publish a nonempty directory. A second rename cannot replace it.
+// Retire into the same fixed, nonempty transaction directory so two recovery
+// processes cannot accidentally remove the next operation's lock.
+function releaseLock(p, id) {
+  if (lockOwner(p)?.id !== id) throw Error("Update lock is no longer owned by this operation.");
+  renameSync(p.lock, join(p.root, id, "released-lock"));
+}
+function abandoned(owner, s) {
+  if (!owner) return false;
+  const matching = s?.id === owner.id;
+  const started = matching ? s.started : owner.started;
+  const pid = matching ? (s.pid ?? owner.pid) : owner.pid;
+  return Date.now() - started > 30_000 && !pidAlive(pid);
+}
 export function updateStatus(target, appHome) {
-  const p = paths(target, appHome), s = stateAt(p);
-  if (s?.status === "running" && Date.now() - s.started > 30_000 && !pidAlive(s.pid)) return { ...s, status: "interrupted", message: "Update was interrupted. The backup is retained; see the manual recovery instructions." };
+  const p = paths(target, appHome), s = stateAt(p), owner = lockOwner(p);
+  if (abandoned(owner, s)) return { ...s, status: "interrupted", message: s?.id === owner.id && s.status !== "running" ? "The update finished but its lock remained. Recover to clear the lock without changing the installation." : "Update was interrupted. The backup is retained; see the manual recovery instructions." };
   return s;
 }
 
-async function checkMod(path) {
-  let bin = process.platform === "win32" ? "herdr-app.exe" : "herdr-app";
-  if (process.platform === "linux" && process.env.WSL_DISTRO_NAME && /^\/mnt\/[a-z]\//.test(path)) {
-    path = (await run("wslpath", ["-w", path], { timeout: 5000 })).stdout.trim();
-    bin = "herdr-app.exe";
+// WSL may mount Windows volumes anywhere, not just /mnt. The translated drive
+// path identifies a Windows installation; a native Linux install keeps its path.
+export async function checkMod(path, { platform = process.platform, env = process.env, command = run } = {}) {
+  let bin = platform === "win32" ? "herdr-app.exe" : "herdr-app";
+  if (platform === "linux" && (env.WSL_DISTRO_NAME || env.WSL_INTEROP)) {
+    const windows = (await command("wslpath", ["-w", path], { timeout: 5000 })).stdout.trim();
+    if (/^[a-z]:[\\/]/i.test(windows)) { path = windows; bin = "herdr-app.exe"; }
   }
-  await run(bin, ["check", path], { timeout: 60_000, windowsHide: true });
+  await command(bin, ["check", path], { timeout: 60_000, windowsHide: true });
 }
 async function doctor(path) {
   const { stdout } = await run(process.execPath, [join(path, "revive.mjs"), "doctor"], { timeout: 60_000, windowsHide: true });
@@ -140,29 +160,36 @@ export async function replaceMod({ target, stage, backup, expected, desired, che
 }
 
 export async function launchUpdate(target, appHome = join(homedir(), ".config", "herdr-app"), operation, tag) {
-  const p = paths(target, appHome), installed = versionAt(p.target);
-  ensureDir(p.parent); ensureDir(p.root);
-  const prev = stateAt(p);
-  if (operation === "update" && !newer(tag, installed)) throw Error("The requested release is not newer.");
-  if (operation !== "update" && operation !== "rollback") throw Error("Unknown update operation.");
-  if (operation === "rollback" && (!prev?.backup || versionAt(backupFor(p, prev.backup)) === installed)) throw Error("No previous version is available.");
-  try { mkdirSync(p.lock, { mode: 0o700 }); } catch (e) { if (e.code === "EEXIST") throw Error("An update is already running or was interrupted. Check its status before retrying."); throw e; }
-  const id = randomUUID(), dir = join(p.root, id), worker = join(dir, "worker.mjs");
+  const p = paths(target, appHome);
+  versionAt(p.target); ensureDir(p.parent); ensureDir(p.root);
+  const id = randomUUID(), dir = join(p.root, id), worker = join(dir, "worker.mjs"), pending = join(dir, "pending-lock");
+  mkdirSync(dir, { mode: 0o700 }); mkdirSync(pending, { mode: 0o700 });
+  const owner = { id, started: Date.now(), pid: process.pid };
+  writeFileSync(join(pending, "owner.json"), JSON.stringify(owner), { flag: "wx", mode: 0o600 });
   try {
-    mkdirSync(dir, { mode: 0o700 }); copyFileSync(self, worker);
-    const s = { status: "running", id, operation, installed, tag: operation === "update" ? tag : versionAt(backupFor(p, prev.backup)), started: Date.now(), backup: prev?.backup ?? null, rollbackVersion: prev?.rollbackVersion ?? null, message: "Preparing update…" };
+    if (existsSync(p.lock)) throw Error("An update is already running or was interrupted. Check its status before retrying.");
+    renameSync(pending, p.lock);
+  } catch (e) { rmSync(dir, { recursive: true, force: true }); if (["EEXIST", "ENOTEMPTY", "EPERM"].includes(e.code)) throw Error("An update is already running or was interrupted. Check its status before retrying."); throw e; }
+  let s;
+  try {
+    const installed = versionAt(p.target), prev = stateAt(p);
+    if (operation === "update" && !newer(tag, installed)) throw Error("The requested release is not newer.");
+    if (operation !== "update" && operation !== "rollback") throw Error("Unknown update operation.");
+    if (operation === "rollback" && (!prev?.backup || versionAt(backupFor(p, prev.backup)) === installed)) throw Error("No previous version is available.");
+    copyFileSync(self, worker);
+    s = { status: "running", ...owner, operation, installed, tag: operation === "update" ? tag : versionAt(backupFor(p, prev.backup)), backup: prev?.backup ?? null, rollbackVersion: prev?.rollbackVersion ?? null, message: "Preparing update…" };
     writeState(p, s);
     const child = spawn(process.execPath, [worker, "--worker", p.target, resolve(appHome), id], { detached: true, windowsHide: true, stdio: "ignore" });
     await new Promise((yes, no) => { child.once("spawn", yes); child.once("error", no); });
     child.unref();
     return s;
-  } catch (e) { writeState(p, { ...prev, status: "failed", message: e.message }); rmSync(p.lock, { recursive: true, force: true }); throw e; }
+  } catch (e) { if (s) writeState(p, { ...s, status: "failed", message: e.message }); releaseLock(p, id); throw e; }
 }
 
 async function worker(target, appHome, id) {
   const p = paths(target, appHome), s = stateAt(p);
   if (s?.id !== id || s.status !== "running" || !validRun(id)) throw Error("Update request no longer current.");
-  const dir = join(p.root, id); noLinkDir(dir); noLinkDir(p.lock);
+  const dir = join(p.root, id); noLinkDir(dir); if (lockOwner(p)?.id !== id) throw Error("Update lock no longer belongs to this worker.");
   const backup = join(dir, "previous");
   try {
     const stage = s.operation === "rollback" ? backupFor(p, s.backup) : join(dir, "staged");
@@ -173,16 +200,26 @@ async function worker(target, appHome, id) {
     writeState(p, { ...s, pid: process.pid, status: "complete", backup: id, rollbackVersion: s.installed, message: `Revive ${semver(s.tag)} is installed.${missing.length ? " Review Install for unconfigured agents." : ""}` });
   } catch (e) {
     writeState(p, { ...s, pid: process.pid, status: "failed", message: String(e.message ?? e) });
-  } finally { rmSync(p.lock, { recursive: true, force: true }); }
+  } finally { releaseLock(p, id); }
 }
 
 /** Explicit crash recovery: never touch a live worker. The journal names the
  * original directory within the transaction. Preserve any partially installed
  * candidate rather than deleting it. Normal failures roll back automatically. */
 export function recoverUpdate(target, appHome) {
-  const p = paths(target, appHome), s = stateAt(p);
-  if (s?.status !== "running" || Date.now() - s.started <= 30_000 || pidAlive(s.pid) || !validRun(s.id)) throw Error("No interrupted update can safely be recovered.");
-  noLinkDir(p.lock);
+  const p = paths(target, appHome), s = stateAt(p), owner = lockOwner(p);
+  if (!abandoned(owner, s)) throw Error("No interrupted update can safely be recovered.");
+  if (s?.id !== owner.id) {
+    // The launcher stopped before publishing a new request, so nothing was moved.
+    versionAt(p.target); releaseLock(p, owner.id); return s;
+  }
+  if (s.status === "complete" || s.status === "failed") {
+    // A completed transaction must not be undone merely to clear its lock.
+    const expected = s.status === "complete" ? semver(s.tag) : s.installed;
+    if (versionAt(p.target) !== expected) throw Error("Installation does not match the finished update; use manual recovery.");
+    releaseLock(p, s.id); return s;
+  }
+  if (s.status !== "running") throw Error("Unknown interrupted update state.");
   const backup = backupFor(p, s.id);
   if (existsSync(backup)) {
     if (versionAt(backup) !== s.installed) throw Error("Backup version does not match the journal.");
@@ -191,7 +228,7 @@ export function recoverUpdate(target, appHome) {
     renameSync(backup, p.target);
   } else if (versionAt(p.target) !== s.installed) throw Error("Original installation could not be located.");
   const result = { ...s, status: "failed", message: "Interrupted update recovered. Previous version restored." };
-  writeState(p, result); rmSync(p.lock, { recursive: true, force: true }); return result;
+  writeState(p, result); releaseLock(p, s.id); return result;
 }
 if (process.argv[1] && resolve(process.argv[1]) === resolve(self)) {
   if (process.argv[2] === "--worker") await worker(...process.argv.slice(3)).catch(error => { process.stderr.write(String(error.message ?? error)); process.exitCode = 1; });
