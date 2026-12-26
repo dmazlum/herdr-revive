@@ -158,7 +158,7 @@ test("a request that never answers counts as failed and is asked again an hour l
     fetch: async () => { asked++; if (hang) return new Promise(() => {}); return { ok: true, json: async () => ({ tag_name: "v9.0.0" }) }; },
     now: () => clock,
     version: "0.5.2",
-    wait: async () => {},
+    wait: () => hang ? Promise.resolve() : new Promise(() => {}),
   });
   await u.check();
   assert.equal(u.available(), null);
@@ -221,4 +221,35 @@ test("manual release checks refresh the cache while respecting Stop checking", a
   await u.check({ manual: true });
   assert.equal(calls.length, 2);
   assert.equal(u.releaseInfo().disabled, true);
+});
+
+test("a stalled release body times out even when a manual check joins the startup check", async () => {
+  let saved = { repo: REPO, latest: { tag: "v1.0.0" } };
+  let requests = 0, expire, finish;
+  const u = updater({
+    shared: () => saved,
+    setShared: (_, data) => { saved = data; },
+    fetch: async () => {
+      requests++;
+      return { ok: true, json: () => new Promise(resolve => { finish = resolve; }) };
+    },
+    wait: () => new Promise(resolve => { expire = resolve; }),
+  });
+  const startup = u.check();
+  const manual = u.check({ manual: true });
+  await Promise.resolve();
+  expire();
+  await Promise.all([startup, manual]);
+  assert.equal(requests, 1);
+  assert.equal(u.releaseInfo().failed, true);
+  finish({ tag_name: "v2.0.0" });
+  await Promise.resolve();
+  assert.equal(u.releaseInfo().tag, "v1.0.0");
+});
+
+test("malformed cached tags do not reach the version panel or installer", () => {
+  const { u, store } = fake();
+  store.set("revive.update", { repo: REPO, auto: true, latest: { tag: 123 } });
+  assert.equal(u.releaseInfo().tag, undefined);
+  assert.equal(u.claimAuto(), null);
 });

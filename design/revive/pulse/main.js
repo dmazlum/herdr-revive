@@ -31,7 +31,7 @@ export default class Pulse extends Revive {
   reset() {
     this.entries=resetDemo();
     this.index=0;
-    this.focus=this.entries[0].address;
+    this.loadedFocus=this.focus=this.entries[0].address;
     this.note=null;
     this.msgs=null;
     this.areas={};
@@ -58,7 +58,7 @@ export default class Pulse extends Revive {
       return;
     }
     this.index=index;
-    this.focus=address;
+    this.loadedFocus=this.focus=address;
     this.dashboard=null;
     this.page="sessions";
     this.message="";

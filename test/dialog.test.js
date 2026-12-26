@@ -881,3 +881,47 @@ test("Updates displays version information without changing opt-in or launching 
   await ui.settle();
   assert.deepEqual(ui.host.calls, []);
 });
+
+test("Updates keeps picker and footer shortcuts live without triggering hidden session actions", async () => {
+  const other = { ...entry, address: "t2" };
+  const ui = mount(Revive, [entry, other]);
+  ui.click("update-auto");
+  for (const key of ["f", "t", "d", "enter", "w"]) ui.key(key);
+  assert.ok(!ui.view.worktreeView);
+  assert.deepEqual(ui.host.actions, []);
+  ui.key("r");
+  await ui.settle({ entries: [entry, other], setup: {} });
+  assert.equal(ui.host.calls[0][0], "list");
+  assert.ok(ui.get("updates-scroll"));
+  ui.key("down");
+  assert.equal(ui.view.page, "sessions");
+  assert.equal(ui.view.focus, "t2");
+  await ui.settle({ entries: [entry, other] });
+  ui.click("update-auto");
+  ui.key("m");
+  assert.equal(ui.view.page, "messages");
+});
+
+test("a failed background refresh invalidates session actions until a successful retry", async () => {
+  const ui = mount(Revive, [entry]);
+  const fork = ui.get("fork-right");
+  const auto = ui.get("session-auto");
+  ui.key("r");
+  await ui.settle(new Error("offline"));
+  assert.match(labels(ui.render()), /Press R to retry/);
+  ui.key("f");
+  ui.key("w");
+  auto.click({}, ui.cx);
+  fork.click({}, ui.cx);
+  await ui.settle();
+  assert.equal(ui.host.calls.length, 1);
+  assert.deepEqual(ui.host.actions, []);
+  ui.key("r");
+  await ui.settle({ entries: [{ ...entry, rec: { ...rec, session: "replacement" } }] });
+  fork.click({}, ui.cx);
+  auto.click({}, ui.cx);
+  await ui.settle();
+  assert.equal(ui.host.calls.length, 2);
+  assert.deepEqual(ui.host.actions, []);
+  assert.ok(ui.get("fork-right").pointer);
+});

@@ -401,12 +401,17 @@ export default class Revive extends View {
           const data = JSON.parse(r.out);
           // Only --focus receives fork evidence and worktree data. Never enable
           // these actions from the previous selection's inventory.
+          if (data.setup) this.setup = data.setup;
+          if (target !== this.focus) {
+            this.load(cx);
+            return;
+          }
           this.entries = data.entries ?? [];
           this.loadedFocus = target;
           const rows = this.sessionRows();
           const index = rows.findIndex(e => e.address === target);
           if (initial && index > 0) this.pickerScroll?.scroll_to_item(index);
-          if (this.focus === target && index < 0
+          if (index < 0
               && !target?.includes("/") && this.page === "sessions" && !this.dashboard && !this.worktreeView) {
             const first = rows[0];
             if (first) {
@@ -414,11 +419,12 @@ export default class Revive extends View {
               this.again = true;
             }
           }
-          if (data.setup) this.setup = data.setup;
         } catch { failure = "revive.mjs answered something that isn't JSON."; }
       }
-      if (failure) this.note = { level: "error", text: failure, from: "list" };
-      else if (this.note?.from === "list") this.note = null;
+      if (failure && target === this.focus) {
+        this.loadedFocus = null;
+        this.note = { level: "error", text: failure, from: "list" };
+      } else if (this.note?.from === "list") this.note = null;
       cx.notify();
       if (this.again) this.load(cx);
     });
@@ -437,6 +443,8 @@ export default class Revive extends View {
 
   selectSession(entry, cx) {
     if (!entry || this.busy || !localSpace()) return;
+    const index = this.sessionRows().findIndex(row => row.address === entry.address);
+    if (index < 0) return;
     if (entry.address === this.focus) {
       if (this.page === "updates") this.showSessions(cx);
       return;
@@ -445,15 +453,21 @@ export default class Revive extends View {
     this.loadedFocus = null;
     this.page = "sessions";
     this.note = null;
-    this.pickerScroll?.scroll_to_item(this.sessionRows().indexOf(entry));
+    this.pickerScroll?.scroll_to_item(index);
     this.load(cx);
     cx.notify();
   }
 
   get busy() { return Boolean(this.action || this.checking); }
 
+  // A refresh can replace a conversation without changing its terminal address.
+  readySession(entry) {
+    return this.page === "sessions" && !this.dashboard && !this.snapshotView && !this.worktreeView
+      && !!entry && this.loadedFocus === this.focus && entry === this.current();
+  }
+
   fork(entry, place, cx) {
-    if (this.busy || this.loadedFocus !== this.focus || entry?.address !== this.focus || !canForkFromCard(entry)) return;
+    if (this.busy || !this.readySession(entry) || !canForkFromCard(entry)) return;
     const argv = command(entry?.rec, "fork");
     if (!argv) return;
     if (!entry.native && entry.state === "running" && entry.address === focused()?.terminal) {
@@ -500,7 +514,7 @@ export default class Revive extends View {
   }
 
   previewWorktree(entry, cx, review = !entry?.worktree?.id) {
-    if (this.busy || this.worktreeView || !localSpace() || this.loadedFocus !== this.focus || entry?.address !== this.focus) return;
+    if (this.busy || this.worktreeView || !localSpace() || !this.readySession(entry)) return;
     if (!entry?.worktree) return;
     const { review: saved, ...preview } = entry.worktree;
     if (review && saved) {
@@ -624,7 +638,7 @@ export default class Revive extends View {
   }
 
   resume(entry, cx) {
-    if (this.busy || this.loadedFocus !== this.focus || entry?.address !== this.focus || unresumable(entry?.rec)) return;
+    if (this.busy || !this.readySession(entry) || unresumable(entry?.rec)) return;
     this.action = "resume";
     this.note = null;
     cx.notify();
@@ -643,7 +657,7 @@ export default class Revive extends View {
    * The engine says why when it won't; the list then shows it as remembered.
    */
   remember(entry, cx) {
-    if (this.busy || !entry?.unrecorded || !entry.rememberable) return;
+    if (this.busy || !this.readySession(entry) || !entry.unrecorded || !entry.rememberable) return;
     this.action = "remember";
     this.note = null;
     cx.notify();
@@ -656,6 +670,7 @@ export default class Revive extends View {
   }
 
   setAuto(entry, on, cx) {
+    if (this.busy || !this.readySession(entry)) return;
     this.note = null;
     cx.spawn(async (cx) => {
       const r = await engine(["auto", entry.address, on ? "on" : "off"]);
@@ -666,6 +681,7 @@ export default class Revive extends View {
 
   /** omp only: resume with --restore, which goes on with the unfinished turn. */
   setRestore(entry, on, cx) {
+    if (this.busy || !this.readySession(entry)) return;
     this.note = null;
     cx.spawn(async (cx) => {
       const r = await engine(["restore", entry.address, on ? "on" : "off"]);
@@ -1291,15 +1307,12 @@ export default class Revive extends View {
       }
       return;
     }
-    if (this.page === "updates" && !this.dashboard && !this.snapshotView) {
-      if (k === "escape") { cx.stop_propagation(); this.showSessions(cx); }
-      return;
-    }
     if (k === "escape") {
       cx.stop_propagation();
       if (this.dashboard) this.backFromRecovery(cx);
       else if (this.deleteId && !this.snapshotBusy) { this.deleteId = null; cx.notify(); }
       else if (this.snapshotView) this.backFromSnapshot(cx);
+      else if (this.page === "updates") this.showSessions(cx);
       else this.close();
       return;
     }
@@ -1319,7 +1332,7 @@ export default class Revive extends View {
       this.selectSession(rows[next], cx);
       return;
     }
-    if (this.loadedFocus !== this.focus) return;
+    if (!this.readySession(entry)) return;
     if (k === "w" && !this.busy) { this.previewWorktree(entry, cx); return; }
     if (!entry?.rec) return;
     if (k === "f") this.fork(entry, "right", cx);
@@ -1366,7 +1379,7 @@ export default class Revive extends View {
       .when(!!this.snapshotView, bar => bar.child(button(t, "snapshot-back", "Back",
         (_e, cx) => this.backFromSnapshot(cx), { icon: "back", hint: this.deleteId ? null : "Esc", small: true, disabled: busy })))
       .child(h_flex().id("close").size(28).rounded(7).items_center().justify_center()
-        .accessibility_label("Close Revive").tooltip(this.dashboard || this.snapshotView ? "Close Revive" : "Close Revive (Esc)")
+        .accessibility_label("Close Revive").tooltip(this.dashboard || this.snapshotView || this.page === "updates" ? "Close Revive" : "Close Revive (Esc)")
         .when(canClose, el => el.cursor_pointer().hover(s => s.bg(t.hover)))
         .on_click(() => { if (canClose) this.close(); })
         .child(icon("close", 16, t.muted)));
@@ -1862,10 +1875,12 @@ export default class Revive extends View {
     const reserved = (this.note ? NOTE_H : 0) + (updateVisible ? UPDATE_H : 0) + (back.list.length ? CAME_BACK_H : 0);
     const height = Math.min(listMaxH(reserved) ?? 400, Math.max(380, rows.length * 68 + 104), 540);
     const pending = this.loadedFocus !== this.focus;
-    const details = v_flex().id("revive-scroll").size_full().overflow_y_scroll().p(22).gap(10);
+    const scrollId = this.page === "updates" ? "updates-scroll" : "revive-scroll";
+    const details = v_flex().id(scrollId).size_full().overflow_y_scroll().p(22).gap(10);
     if (this.page === "updates") details.child(this.updatesPanel(t));
+    else if (this.note?.from === "list") details.child(this.emptyCard(t, "Sessions unavailable", "Press R to retry."));
     else if (nothing) details.child(this.emptyState(t));
-    else if (pending) details.child(this.emptyCard(t, this.note?.from === "list" ? "Refresh to retry" : "Checking session…", null));
+    else if (pending) details.child(this.emptyCard(t, "Checking session…", null));
     else {
       details.child(this.focusedCard(t));
       if (mine?.worktree?.review && localSpace()) details.child(button(t, "worktree-review", "Review worktree fork",
@@ -1880,7 +1895,7 @@ export default class Revive extends View {
       .child(h_flex().h(height).min_h(0)
         .when(rows.length > 0, el => el.child(this.picker(t, rows)).child(div().w(1).bg(t.border)))
         .child(div().relative().flex_1().min_w(0).h_full().child(details)
-          .child(Scrollbar.vertical("revive-scroll").absolute().inset_0())))
+          .child(Scrollbar.vertical(scrollId).absolute().inset_0())))
       .when(Boolean(this.note), (el) => el.child(div().flex_none().mx(20).mb(12).px(10).py(8).rounded(8).text_size(11.5)
         .bg(alpha(this.note.level === "error" ? t.ansi1 : t.foreground, "14"))
         .text_color(this.note.level === "error" ? t.ansi1 : t.muted).child(this.note.text)))
