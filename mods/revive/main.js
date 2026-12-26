@@ -11,7 +11,7 @@ import { v_flex, h_flex, Scrollbar, Input, InputState, TextareaState, Textarea }
 import { run, theme, focused, home, props, closeOverlay, notify, shared, setShared } from "herdr";
 import * as herdr from "herdr";
 import { AGENTS, canFork, canRestore, command, shortId, ago, unresumable, needsCommand, cameBack } from "./lib/core.js";
-import { updater, VERSION, PROMPT, RELEASES } from "./lib/update.js";
+import { updater, VERSION, RELEASES } from "./lib/update.js";
 import { engineRunner, nativeSessionNote, openWorktreeFork, recoveryBatch, runRecovery, restoreSnapshot, onWindows as runtimeWindows } from "./lib/runtime.js";
 
 /**
@@ -53,6 +53,7 @@ const CHROME_H = 150;
 const HEADER_H = 80; // Snapshots keep the Revive header above their own panel title.
 const NOTE_H = 56;
 const UPDATE_H = 150;
+const UPDATE_PREF_H = 42;
 const CAME_BACK_H = 80;
 // Reboot messages: a change is saved this long after the last keystroke.
 const SAVE_MS = 600;
@@ -304,6 +305,9 @@ export default class Revive extends View {
     this.confirmSend = false;
     this.handle = cx.focus_handle();
     this.handle.focus();
+    this.updateJob = null;
+    this.updateStarting = false;
+    this.updateStatusKnown = false;
     this.update = updater({ shared, setShared, fetch, wait: (ms) => new Promise((done) => cx.timer.after(ms, () => done())) });
     // Under `herdr-app check`: draw, but run nothing (no engine, no refresh, no GitHub).
     if (checking()) {
@@ -318,7 +322,9 @@ export default class Revive extends View {
     // For the footer's dot: whether the post-reboot message is on.
     this.loadMessages(cx);
     cx.timer.every(REFRESH_MS, (cx) => this.load(cx));
-    cx.spawn(async (cx) => { await this.update.check(); cx.notify(); });
+    cx.spawn(async (cx) => { await this.update.check(); this.maybeAutoUpdate(cx); cx.notify(); });
+    this.loadUpdate(cx);
+    cx.timer.every(REFRESH_MS, (cx) => this.loadUpdate(cx));
     cx.spawn(async (cx) => { await this.loadPrograms(); cx.notify(); });
   }
 
@@ -1318,30 +1324,91 @@ export default class Revive extends View {
       .child(link(t, "came-back-dismiss", "Dismiss", (_e, cx) => { setShared(CAME_BACK_SEEN, back.latest); cx.notify(); }));
   }
 
-  /**
-   * A newer release, when there is one: what to ask the agent, since an added
-   * mod can't update itself (see lib/update.js).
-   */
+  loadUpdate(cx) {
+    if (this.updateStarting || this.updateReading || !localSpace()) return;
+    this.updateReading = true;
+    cx.spawn(async (cx) => {
+      try {
+        const r = await engine(["update-status"]);
+        if (r.ok) { this.updateJob = JSON.parse(r.out); this.update.observeJob?.(this.updateJob); this.updateStatusKnown = true; this.maybeAutoUpdate(cx); cx.notify(); }
+      } catch { /* the mod may briefly be moving; the next poll will retry */ }
+      finally { this.updateReading = false; }
+    });
+  }
+
+  maybeAutoUpdate(cx) {
+    if (checking() || !this.updateStatusKnown || this.updateStarting || !localSpace() || this.busy || this.page !== "sessions" || this.dashboard || this.snapshotView || this.worktreeView) return;
+    if (["running", "interrupted"].includes(this.updateJob?.status)) return;
+    const latest = this.update?.available();
+    if (!latest || !this.update?.autoEnabled?.() || (this.updateJob?.tag === latest.tag && ["complete", "failed"].includes(this.updateJob?.status))) return;
+    try {
+      const release = this.update.claimAuto();
+      if (release) this.startUpdate(cx, "update-install", release.tag, true);
+    } catch { /* a preference write failure must never start an automatic update */ }
+  }
+
+  toggleAutomatic(cx) {
+    try {
+      const enabled = !this.update.autoEnabled();
+      this.update.setAuto(enabled);
+      cx.notify();
+      if (enabled) cx.spawn(async (cx) => { await this.update.check(); this.maybeAutoUpdate(cx); cx.notify(); });
+    } catch (error) { this.note = { level: "error", text: `Could not save update preference: ${error.message ?? error}` }; cx.notify(); }
+  }
+
+  updatePreferences(t) {
+    const automatic = this.update?.autoEnabled?.() === true;
+    return h_flex().flex_none().mx(20).mb(8).gap(8).items_center()
+      .child(div().flex_1().min_w(0).text_size(11.5).text_color(t.dim).child("Automatic updates install stable releases while Revive is open."))
+      .child(button(t, "update-auto", automatic ? "Auto-update: On" : "Auto-update: Off", (_e, cx) => this.toggleAutomatic(cx), { small: true, disabled: !localSpace() }));
+  }
+
+  startUpdate(cx, command, tag, automatic = false) {
+    if (this.updateStarting || this.updateJob?.status === "running" || !localSpace()) return;
+    if (command === "update-rollback" || command === "update-recover") {
+      try { this.update.setAuto(false); if (this.update.autoEnabled()) throw Error("Could not disable automatic updates."); }
+      catch (error) { this.note = { level: "error", text: String(error.message ?? error) }; cx.notify(); return; }
+    }
+    this.updateStarting = true;
+    this.note = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        // The person can revoke opt-in after the job was queued but before the engine starts.
+        if (automatic && !this.update.autoEnabled()) return;
+        const r = await engine(tag ? [command, tag] : [command]);
+        if (!r.ok) throw new Error(r.error);
+        this.updateJob = JSON.parse(r.out);
+      } catch (error) { this.note = { level: "error", text: String(error.message ?? error) }; }
+      finally { this.updateStarting = false; cx.notify(); }
+    });
+  }
+
+  /** The engine, not an agent prompt, runs the update in an independent worker. */
   updateStrip(t, latest) {
-    return v_flex().flex_none().mx(20).mb(14).px(14).py(12).gap(10).rounded(12)
+    const job = this.updateJob;
+    const busy = this.updateStarting || job?.status === "running";
+    const interrupted = job?.status === "interrupted";
+    const canUpdate = latest && !busy && !interrupted && localSpace() && !(job?.status === "complete" && job.operation === "update" && job.tag === latest.tag);
+    const canRollback = job?.backup && job?.rollbackVersion && !busy && !interrupted && localSpace();
+    const heading = busy ? "Updating Revive…" : latest ? `Revive ${latest.tag} is out` : "Revive update";
+    return v_flex().flex_none().mx(20).mb(14).px(14).py(12).gap(8).rounded(12)
       .bg(alpha(t.accent, "12")).border_1().border_color(alpha(t.accent, "47"))
       .child(h_flex().gap(10).items_center()
         .child(icon("download", 16, t.accent))
-        .child(div().text_size(13).font_semibold().text_color(t.foreground).child(`Revive ${latest.tag} is out`))
+        .child(div().text_size(13).font_semibold().text_color(t.foreground).child(heading))
         .child(div().text_size(12).text_color(t.dim).child(`you have ${VERSION}`))
         .child(div().flex_1())
-        .child(link(t, "update-stop", "Stop checking", (_e, cx) => { this.update.stop(); cx.notify(); })))
-      .child(h_flex().gap(8).items_center().px(10).py(8).rounded(8).bg(t.background).border_1().border_color(t.border)
-        .child(div().flex_1().min_w(0).truncate().font_family(MONO).text_size(11).text_color(t.foreground).child(PROMPT))
-        .child(button(t, "update-copy", "Copy", (_e, cx) => {
-          cx.write_to_clipboard(PROMPT);
-          notify({ title: "Copied", body: PROMPT, level: "success", timeout: 2500 });
-        }, { kind: "solid", icon: "copy", small: true })))
-      .child(h_flex().gap(14).items_center()
-        .child(div().text_size(11.5).text_color(t.dim).child("Paste it to your agent."))
+        .when(Boolean(latest) && !busy, el => el.child(link(t, "update-stop", "Stop checking", (_e, cx) => { this.update.stop(); cx.notify(); }))))
+      .child(div().text_size(11.5).text_color(job?.status === "failed" || interrupted ? t.ansi1 : t.dim)
+        .child(job?.message ?? (localSpace() ? "Verify and install the release. Your settings and sessions stay in place." : "Switch to a local space to update.")))
+      .child(h_flex().gap(9).items_center()
+        .when(Boolean(latest), el => el.child(button(t, "update-now", busy ? "Updating…" : "Update now", (_e, cx) => this.startUpdate(cx, "update-install", latest.tag), { kind: "solid", icon: "download", small: true, disabled: !canUpdate })))
+        .when(interrupted, el => el.child(button(t, "update-recover", "Recover previous version", (_e, cx) => this.startUpdate(cx, "update-recover"), { small: true, disabled: !localSpace() || busy })))
+        .when(Boolean(job?.backup && job?.rollbackVersion), el => el.child(button(t, "update-rollback", `Restore ${job.rollbackVersion}`, (_e, cx) => this.startUpdate(cx, "update-rollback"), { small: true, disabled: !canRollback })))
         .child(div().flex_1())
-        .child(link(t, "update-notes", "What changed", (_e, cx) => cx.open_url(latest.url ?? RELEASES), t.accent))
-        .child(link(t, "update-later", "Later", (_e, cx) => { this.update.dismiss(latest.tag); cx.notify(); }, t.muted)));
+        .when(Boolean(latest), el => el.child(link(t, "update-notes", "What changed", (_e, cx) => cx.open_url(latest.url ?? RELEASES), t.accent)))
+        .when(Boolean(latest) && !busy, el => el.child(link(t, "update-later", "Later", (_e, cx) => { this.update.dismiss(latest.tag); cx.notify(); }, t.muted))));
   }
 
   /** A dashed card for a terminal with nothing to show. */
@@ -1666,15 +1733,17 @@ export default class Revive extends View {
     const savedWorktree = mine?.worktree?.review;
     const nothing = !this.loading && !others.length && !mine?.rec && !savedWorktree && !AGENTS[mine?.live] && !this.focus?.includes("/");
     const latest = this.update?.available() ?? null;
+    const updateVisible = Boolean(latest || this.updateStarting || this.updateJob);
     const back = cameBack(this.entries, { seen: shared(CAME_BACK_SEEN) });
-    const listH = listMaxH((this.note ? NOTE_H : 0) + (latest ? UPDATE_H : 0) + (back.list.length ? CAME_BACK_H : 0));
+    const listH = listMaxH(UPDATE_PREF_H + (this.note ? NOTE_H : 0) + (updateVisible ? UPDATE_H : 0) + (back.list.length ? CAME_BACK_H : 0));
     // When an omp row shows Continue, the other rows keep its room, so the states line up.
     const continueCol = [...needs, ...rest].some((e) => !e.unrecorded && canRestore(e.rec.agent));
     return v_flex().id("revive").track_focus(this.handle).on_key_down((e, cx) => this.key(e, cx))
       .w_full().bg(t.popover)
       .child(this.header(t))
       .when(back.list.length > 0, (el) => el.child(this.cameBackStrip(t, back)))
-      .when(Boolean(latest), (el) => el.child(this.updateStrip(t, latest)))
+      .child(this.updatePreferences(t))
+      .when(updateVisible, (el) => el.child(this.updateStrip(t, latest)))
       .child(div().flex_none().h(1).bg(t.border))
       // overflow_y_scrollbar() wraps the area, so its max_h never bounded the part that scrolls:
       // the area itself scrolls, with a Scrollbar laid over it that drives it by id.

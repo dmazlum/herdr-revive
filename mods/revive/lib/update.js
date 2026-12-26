@@ -3,17 +3,14 @@
 // about the person, their sessions or their folders. "Stop checking" turns it
 // off for good; CHECK = false turns it off before it ever asks.
 //
-// An installed copy can't update itself (Herdr updates its own mods, not the
-// ones a person added), so the dialog offers the prompt that has their agent
-// do it. Nothing here imports `herdr`: the dialog hands in what it needs, so
-// the tests can run it under node.
+// The dialog hands the explicit update request to the independent engine worker.
+// Nothing here imports `herdr`, so the tests can run under Node.
 
 /** The installed version: the same as mod.json and package.json (test/version.test.js). */
 export const VERSION = "0.21.0";
 const CHECK = true;
 export const REPO = "dmazlum/herdr-revive";
 export const RELEASES = `https://github.com/${REPO}/releases`;
-export const PROMPT = `Update the Revive mod from github.com/${REPO} to its latest release`;
 const KEY = "revive.update";
 const DAY = 24 * 60 * 60 * 1000;
 const RETRY = 60 * 60 * 1000;
@@ -47,12 +44,31 @@ export function updater({ shared, setShared, fetch, now = () => Date.now(), chec
   };
   const save = (change) => setShared(KEY, { ...state(), ...change, repo: REPO });
 
+  const available = () => {
+    const s = state();
+    if (!check || s.off || !s.latest || !newer(s.latest.tag, version) || s.dismissed === s.latest.tag) return null;
+    return s.latest;
+  };
+  const automatic = () => check && state().off !== true && state().auto === true;
   return {
     /** The release to offer, { tag, url }, or null. */
-    available() {
-      const s = state();
-      if (!check || s.off || !s.latest || !newer(s.latest.tag, version) || s.dismissed === s.latest.tag) return null;
-      return s.latest;
+    available,
+    /** Automatic installs are strictly opt-in, persisted per repository. */
+    autoEnabled: automatic,
+    setAuto(enabled) {
+      if (enabled === true && !check) return;
+      save(enabled === true ? { auto: true, off: false } : { auto: false });
+    },
+    /** The CLI can also restore or recover; don't immediately reinstall its old target. */
+    observeJob(job) {
+      if (job?.id && (job.operation === "rollback" || job.rolledBack === true) && state().rollbackSeen !== job.id) save({ auto: false, rollbackSeen: job.id });
+    },
+    /** Reserve one automatic attempt per release across copies of the dialog. */
+    claimAuto() {
+      const release = available();
+      if (!automatic() || !release || state().autoAttempt === release.tag) return null;
+      save({ autoAttempt: release.tag });
+      return automatic() && state().autoAttempt === release.tag ? release : null;
     },
 
     /**
@@ -91,6 +107,6 @@ export function updater({ shared, setShared, fetch, now = () => Date.now(), chec
     dismiss(tag) { save({ dismissed: tag }); },
 
     /** "Stop checking": for good, for every copy of the dialog. */
-    stop() { save({ off: true }); },
+    stop() { save({ off: true, auto: false }); },
   };
 }

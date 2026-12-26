@@ -50,8 +50,11 @@ real reboot yet.
 
 ## Updating it (for the agent doing it)
 
-The dialog offers *Update the Revive mod from github.com/dmazlum/herdr-revive to its
-latest release* when a newer release is out. To do it:
+New versions offer **Update now** in the dialog. This runs the independent
+updater described in [docs/setup.md](docs/setup.md#updates), with version and
+integrity checks, backup, and rollback. No agent prompt is needed. For older
+versions, linked installations, or a failed manual prerequisite, use these manual
+steps (do not remove the original until the new copy has been validated):
 
 1. Find the installed copy: the folder under `~/.config/herdr-app/mods/` whose `mod.json`
    has `"title": "Revive"` (normally `revive`; a different name if it was renamed because
@@ -59,8 +62,9 @@ latest release* when a newer release is out. To do it:
 2. Take the latest release's tag from
    `https://github.com/dmazlum/herdr-revive/releases/latest`, read its notes and every
    file of `mods/revive` at that tag.
-3. Replace the installed folder with that `mods/revive`, in place: delete it and copy
-   the new one under the same name. Don't add the mod again: an agent never overwrites a
+3. Stage the new `mods/revive` outside the mods directory and validate it with
+   `herdr-app check`. Move the original outside `mods` as a backup and copy the new
+   one under the same name; restore the backup if validation fails. Don't add the mod again: an agent never overwrites a
    mod, so it would add a second copy under a new name.
 4. Run `herdr-app check` on the folder. It must pass.
 5. If the release notes say `keys.json` changed, merge it again (ask first if a key is
@@ -92,12 +96,13 @@ latest release* when a newer release is out. To do it:
     than that isn't shown again. It shows above the update strip. Revive can't post this
     as a notification: a mod runs only while one of its copies is in the shown layout, and
     a shipped layout takes no new blocks, so it waits for the dialog.
-  - **Update strip**, when a newer release is out (see *Update check*): 20px in from the
+  - **Update strip**, when a newer release or update result is available (see *Update check*): 20px in from the
     sides, 12px radius, `accent` at 7% with an `accent` 28% border. A download icon,
     **Revive v0.7.0 is out** (13px semibold), *you have 0.6.0* (`dim`), a *Stop checking*
-    link on the right; the prompt in an 11px mono box on `background`, cut with an
-    ellipsis, with a small solid **Copy** button; *Paste it to your agent.* (`dim`), and
-    on the right *What changed* (in `accent`, opens the release page) and *Later*.
+    link on the right; **Update now** starts the independent verified updater.
+    Auto-update is off by default, and opt-in is shown separately in the home view.
+    Show the operation status, previous-version recovery or rollback where available,
+    *What changed* (opens the release page), and *Later*.
   - **Focused terminal**. Show the workspace, terminal address, agent tile,
     short session ID, folder and state. Show the Git branch when the worktree
     preview supplies it. Long names and paths have full-text tooltips.

@@ -60,6 +60,7 @@ import { defaultSocket, exitRecorded } from "./lib/extension.js";
 import { nativeCodexLookup } from "./lib/native.js";
 import { powerShellEnv } from "./lib/powershell.js";
 import { VERSION } from "./lib/update.js";
+import { launchUpdate, updateStatus, recoverUpdate } from "./lib/install-update.js";
 import {
   deleteSnapshot, listSnapshots, readSnapshot, saveSnapshot, snapshotAgent, snapshotFlags,
   snapshotFolder, snapshotId, terminalAddress, validateSnapshotName, workspaceLabel, reserveOpen, releaseOpen, readyOpen, canSubmit,
@@ -2664,6 +2665,10 @@ const COMMANDS = {
   auto: { run: auto },
   restore: { run: restore },
   adopt: { run: adopt },
+  "update-install": { run: async ([tag]) => json(await launchUpdate(dirname(ENGINE), dirname(dirname(dirname(ENGINE))), "update", tag)) },
+  "update-rollback": { run: async () => json(await launchUpdate(dirname(ENGINE), dirname(dirname(dirname(ENGINE))), "rollback")) },
+  "update-status": { run: () => json(updateStatus(dirname(ENGINE), dirname(dirname(dirname(ENGINE))))) },
+  "update-recover": { run: () => json(recoverUpdate(dirname(ENGINE), dirname(dirname(dirname(ENGINE))))) },
   install: { run: (a) => install(a) },
   uninstall: { run: (a) => install(a, true) },
   doctor: { run: doctor },

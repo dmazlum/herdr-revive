@@ -168,3 +168,43 @@ test("a request that never answers counts as failed and is asked again an hour l
   assert.equal(asked, 2, "asked again an hour later, not a day");
   assert.equal(u.available().tag, "v9.0.0");
 });
+
+
+test("automatic update requires explicit opt-in and only claims each release once", async () => {
+  const { u, store } = fake();
+  await u.check();
+  assert.equal(u.autoEnabled(), false);
+  assert.equal(u.claimAuto(), null);
+  u.setAuto(true);
+  assert.equal(u.autoEnabled(), true);
+  assert.equal(u.claimAuto().tag, "v0.6.0");
+  assert.equal(u.claimAuto(), null);
+  u.setAuto(false);
+  assert.equal(u.autoEnabled(), false);
+  store.set("revive.update", { ...store.get("revive.update"), latest: { tag: "v0.6.1", url: RELEASES } });
+  assert.equal(u.claimAuto(), null);
+  u.setAuto(true);
+  assert.equal(u.claimAuto().tag, "v0.6.1");
+  u.stop();
+  assert.equal(u.autoEnabled(), false);
+  assert.equal(u.claimAuto(), null);
+});
+
+test("dismissed releases and foreign-repository preferences never auto-install", async () => {
+  const { u, store } = fake();
+  await u.check(); u.setAuto(true); u.dismiss("v0.6.0");
+  assert.equal(u.claimAuto(), null);
+  store.set("revive.update", { repo: "another/fork", auto: true, latest: { tag: "v9.0.0" } });
+  assert.equal(u.autoEnabled(), false);
+  assert.equal(u.claimAuto(), null);
+});
+
+
+test("CLI rollback or automatic restoration disables auto-update once per operation", async () => {
+  const { u } = fake(); await u.check(); u.setAuto(true);
+  const rollback = { id: "restore", operation: "rollback", status: "complete" };
+  u.observeJob(rollback); assert.equal(u.autoEnabled(), false);
+  u.setAuto(true); u.observeJob(rollback); assert.equal(u.autoEnabled(), true, "explicit choice after observing the same rollback is respected");
+  u.observeJob({ id: "failed-auto", operation: "update", status: "failed", rolledBack: true });
+  assert.equal(u.autoEnabled(), false);
+});
