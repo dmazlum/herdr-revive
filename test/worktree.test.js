@@ -108,7 +108,7 @@ test("staging an untracked file invalidates an already dirty preview", gitTest, 
   assert.equal(git(root, "branch", "--list", "needs-confirmation"), "");
 });
 
-test("only the Codex build verified in Herdr is eligible for a worktree fork", () => {
+test("Codex is the only agent enabled for worktree forks", () => {
   assert.deepEqual(Object.keys(AGENTS).filter(agent => AGENTS[agent].worktreeFork?.verifiedInHerdr), ["codex"]);
 });
 

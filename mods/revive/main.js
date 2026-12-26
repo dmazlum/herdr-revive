@@ -518,21 +518,22 @@ export default class Revive extends View {
     if (!entry?.worktree) return;
     const { review: saved, ...preview } = entry.worktree;
     if (review && saved) {
-      this.worktreeView = { preview: saved.preview, done: true, note: saved.text };
+      this.worktreeView = { address: entry.address, preview: saved.preview, done: true, note: saved.text,
+        stage: saved.stage, child: saved.child, target: saved.target };
       cx.notify();
       return;
     }
     if (!preview.id || entry.state !== "running") return;
     const branch = InputState.new({ placeholder: "New branch name" });
-    branch.set_value(preview.suggestedBranch);
+    branch.set_value(preview.suggestedBranch ?? "");
     branch.on("submit", (_e, cx) => this.confirmWorktree(cx));
     this.worktreeView = { address: entry.address, preview, branch };
     cx.notify();
-    cx.timer.after(0, () => this.worktreeView?.branch?.focus());
+    if (!preview.managed) cx.timer.after(0, () => this.worktreeView?.branch === branch && branch.focus());
   }
 
   backFromWorktree(cx) {
-    if (this.worktreeView.busy) return;
+    if (!this.worktreeView) return;
     this.worktreeView = null;
     this.handle.focus();
     this.load(cx);
@@ -542,49 +543,116 @@ export default class Revive extends View {
   confirmWorktree(cx) {
     const view = this.worktreeView;
     if (!view || view.busy || view.done || !hasChangeCounts(view.preview) || !localSpace()) return;
-    const branch = view.branch.value();
+    const branch = view.preview.managed ? "" : view.branch.value();
+    const destination = view.preview.managed ? view.preview.folder : `${branch} · ${view.preview.target}`;
+    this.handle.focus();
     view.busy = true;
-    view.note = "Creating Git branch and worktree…";
+    view.note = view.preview.managed ? "Preparing Codex worktree…" : "Creating Git branch and worktree…";
     cx.notify();
     cx.spawn(async (cx) => {
       try {
         const request = await snapshotEngine("worktree-create", view.address, JSON.stringify(view.preview), branch);
+        if (this.worktreeView !== view) { this.load(cx); return; }
         if (request.error) {
-          view.note = `${request.error} · ${branch} · ${view.preview.target}`;
+          view.note = `${request.error} · ${destination}`;
         } else if (request.changed) {
+          if (view.preview.managed && !request.changed.managed) view.branch.set_value(request.changed.suggestedBranch);
           view.preview = request.changed;
           view.note = "The source changed. Review the updated details before confirming.";
         } else if (request.pending) {
           view.preview = request.pending.preview;
           view.done = true;
           view.note = request.pending.text;
+          view.stage = request.pending.stage;
+          view.child = request.pending.child;
+          view.target = request.pending.target;
         } else {
           view.done = true;
           const result = await openWorktreeFork(request, {
             local: localSpace,
+            active: () => this.worktreeView === view,
             open: async (options) => {
-              notify({ title: "Revive worktree created", body: `${request.branch} · ${request.target}` });
+              if (!request.managed) notify({ title: "Revive worktree created", body: `${request.branch} · ${request.target}` });
               await run("terminal.open", options);
             },
             status: () => snapshotEngine("worktree-status", view.address, view.preview.id),
             wait: (ms) => new Promise(resolve => cx.timer.after(ms, resolve)),
             report: (note) => { view.note = note; cx.notify(); },
           });
+          if (this.worktreeView !== view) return;
+          this.handle.focus();
           view.note = result.text;
+          view.child = result.session;
+          view.target = result.target;
+          view.stage = result.session ? "completed" : "launch-attempted";
           notify({ title: "Revive worktree fork", body: result.text, level: result.ok ? "success" : "error" });
         }
       } catch (err) {
-        view.note = `${err.message} · ${branch} · ${view.preview.target}`;
+        view.note = `${err.message} · ${destination}`;
       } finally {
         view.busy = false;
         cx.notify();
-        if (!view.done) cx.timer.after(0, () => this.worktreeView === view && view.branch.focus());
+        if (!view.done && !view.preview.managed) cx.timer.after(0, () => this.worktreeView === view && view.branch.focus());
+      }
+    });
+  }
+
+  // A checkout may have many shells. Only offer to close the single pane
+  // running the independently verified child, never the source or a shared tab.
+  forkPane(view, entries = this.entries) {
+    if (!view.child || !localSpace() || typeof herdr.panes !== "function") return null;
+    const children = entries.filter(e => e.rec?.agent === "codex" && e.rec.session === view.child && e.state === "running");
+    if (children.length !== 1) return null;
+    const child = children[0];
+    if (child.live !== "codex" || child.address === view.address || child.address.includes("/") || !child.pid) return null;
+    const panes = herdr.panes();
+    const pane = panes.find(p => p.terminal === child.address);
+    if (!pane?.pane || !pane.tab || pane.pane.includes("/") || panes.some(p => p.tab === pane.tab && p.pane !== pane.pane)) return null;
+    return { pane: pane.pane, terminal: child.address, pid: child.pid };
+  }
+
+  finishWorktree(view, action, cx) {
+    if (view !== this.worktreeView || view.busy || !localSpace()) return;
+    const closing = action === "close";
+    const pane = closing && this.forkPane(view);
+    if (closing ? !pane : view.stage !== "launch-attempted") return;
+    if (!view.confirm) {
+      view.confirm = action;
+      view.pane = pane;
+      cx.notify();
+      return;
+    }
+    if (view.confirm !== action) return;
+    view.busy = true;
+    cx.notify();
+    cx.spawn(async ctx => {
+      try {
+        if (this.worktreeView !== view || !localSpace()) return;
+        if (closing) {
+          const fresh = await snapshotEngine("list", "--focus", view.pane.terminal);
+          if (this.worktreeView !== view) return;
+          if (JSON.stringify(this.forkPane(view, fresh.entries)) !== JSON.stringify(view.pane)) {
+            throw new Error("The fork tab changed. Refresh and try again.");
+          }
+          await run("pane.close", { pane: view.pane.pane });
+        } else {
+          const result = await snapshotEngine("worktree-dismiss", view.address, view.preview.id);
+          if (!result?.dismissed) throw new Error("Could not dismiss the worktree request.");
+        }
+        if (this.worktreeView === view) this.backFromWorktree(ctx);
+      } catch (error) {
+        view.note = error.message;
+      } finally {
+        view.busy = false;
+        view.confirm = null;
+        ctx.notify();
       }
     });
   }
 
   worktreePanel(t) {
-    const { preview, busy, done, note, branch } = this.worktreeView;
+    const view = this.worktreeView;
+    const { preview, busy, done, note, branch } = view;
     const { staged, unstaged, untracked } = preview?.changes ?? {};
     const dirty = staged || unstaged || untracked;
     const count = (n, label, color) => h_flex().items_center().gap(6)
@@ -596,7 +664,7 @@ export default class Revive extends View {
     const scrollId = `revive-worktree-${done ? "review" : "new"}`;
     const body = panelBody(scrollId);
     title.child(button(t, "worktree-back", "Back", (_e, cx) => this.backFromWorktree(cx),
-      { small: true, icon: "back", hint: "Esc", disabled: busy }));
+      { small: true, icon: "back", hint: "Esc" }));
     const footer = panelFooter(t);
     if (!preview) {
       body.child(hint(t, note || "Worktree preview unavailable.", t.ansi3));
@@ -620,17 +688,28 @@ export default class Revive extends View {
         .child(div().flex_1())
         .child(badge(dirty ? t.ansi3 : t.ansi2, dirty ? "Local changes" : "Clean"))));
     if (dirty) body.child(hint(t, "The fork starts from HEAD. Local changes stay in the source folder.", t.muted));
-    if (!done) body.child(v_flex().flex_none().gap(7)
+    if (!done && !preview.managed) body.child(v_flex().flex_none().gap(7)
       .child(caption(t, "NEW BRANCH"))
       .child(busy ? hint(t, branch.value(), t.foreground) : nameField(t, branch)));
     body.child(v_flex().flex_none().gap(7)
       .child(caption(t, "DESTINATION"))
-      .child(pathLine(t, preview.target))
+      .child(preview.managed && !view.target
+        ? hint(t, "Codex chooses the worktree folder and starts on a detached HEAD. Create a branch there to keep your commits.", t.muted)
+        : pathLine(t, view.target ?? preview.target))
       .when(!!preview.folder && !!preview.target && preview.folder !== preview.target, el => el.child(hint(t,
         `Opens in ${preview.folder.slice(preview.target.length + 1)}`, t.muted)))
       .when(preview.rootFallback, el => el.child(hint(t,
         "The source subfolder is absent from HEAD. Codex will open at the worktree root.", t.ansi3))));
     if (note) body.child(hint(t, note, busy || done ? t.foreground : t.ansi3));
+    const action = view.stage === "launch-attempted" ? "dismiss" : this.forkPane(view) ? "close" : null;
+    if (action) {
+      const close = action === "close";
+      if (view.confirm) body.child(hint(t, close
+        ? "Close the fork tab? This can stop Codex. Git files and history stay in place."
+        : "Check Herdr for an existing fork first. This clears the pending request and keeps all tabs, files and branches.", t.ansi3));
+      footer.child(button(t, "worktree-" + action, view.confirm ? "Confirm" : close ? "Close fork tab" : "Dismiss request",
+        (_e, cx) => this.finishWorktree(view, action, cx), { disabled: busy || !localSpace(), small: true }));
+    }
     footer.child(div().flex_1())
       .when(!done, el => el.child(button(t, "worktree-confirm", busy ? "Creating…" : "Create and fork",
         (_e, cx) => this.confirmWorktree(cx), { kind: "solid", icon: "fork-tab", disabled: busy || !known || !localSpace() })));
