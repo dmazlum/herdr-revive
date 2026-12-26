@@ -389,7 +389,7 @@ export default class Revive extends View {
     const target = this.focus;
     const initial = this.loading;
     cx.spawn(async (cx) => {
-      const args = ["list"];
+      const args = ["list", "--include-live"];
       if (target && !target.includes("/")) args.push("--focus", target, "--worktree");
       if (this.wantSetup || !this.setup) { args.push("--setup"); this.wantSetup = false; }
       const r = await engine(args);
@@ -1595,12 +1595,12 @@ export default class Revive extends View {
   }
 
   /** The engine, not an agent prompt, runs the update in an independent worker. */
-  updateStrip(t, latest) {
+  updateStrip(t, latest, showRestore) {
     const job = this.updateJob;
     const busy = this.updateStarting || job?.status === "running";
     const interrupted = job?.status === "interrupted";
     const canUpdate = latest && !busy && !interrupted && localSpace() && !(job?.status === "complete" && job.operation === "update" && job.tag === latest.tag);
-    const canRollback = job?.backup && job?.rollbackVersion && !busy && !interrupted && localSpace();
+    const canRollback = showRestore && !busy && !interrupted && localSpace();
     const heading = busy ? "Updating Revive…" : latest ? `Revive ${latest.tag} is out` : "Revive update";
     return v_flex().flex_none().mx(20).mb(14).px(14).py(12).gap(8).rounded(12)
       .bg(alpha(t.accent, "12")).border_1().border_color(alpha(t.accent, "47"))
@@ -1611,11 +1611,15 @@ export default class Revive extends View {
         .child(div().flex_1())
         .when(Boolean(latest) && !busy, el => el.child(link(t, "update-stop", "Stop checking", (_e, cx) => { this.update.stop(); cx.notify(); }))))
       .child(div().text_size(11.5).text_color(job?.status === "failed" || interrupted ? t.ansi1 : t.dim)
-        .child(job?.message ?? (localSpace() ? "Verify and install the release. Your settings and sessions stay in place." : "Switch to a local space to update.")))
+        .child((latest && job?.status === "complete" ? null : job?.message) ?? (localSpace() ? "Verify and install the release. Your settings and sessions stay in place." : "Switch to a local space to update.")))
       .child(h_flex().gap(9).items_center()
         .when(Boolean(latest), el => el.child(button(t, "update-now", busy ? "Updating…" : "Update now", (_e, cx) => this.startUpdate(cx, "update-install", latest.tag), { kind: "solid", icon: "download", small: true, disabled: !canUpdate })))
         .when(interrupted, el => el.child(button(t, "update-recover", "Recover previous version", (_e, cx) => this.startUpdate(cx, "update-recover"), { small: true, disabled: !localSpace() || busy })))
-        .when(Boolean(job?.backup && job?.rollbackVersion), el => el.child(button(t, "update-rollback", `Restore ${job.rollbackVersion}`, (_e, cx) => this.startUpdate(cx, "update-rollback"), { small: true, disabled: !canRollback })))
+        .when(showRestore, el => el.child(button(t, "update-rollback", `Restore ${job.rollbackVersion}`, (_e, cx) => this.startUpdate(cx, "update-rollback"), { small: true, disabled: !canRollback })))
+        .when(canRollback && this.page === "updates", el => el.child(button(t, "hide-restore", "Don’t show again", (_e, cx) => {
+          this.update.hideRestore(job.backup);
+          cx.notify();
+        }, { small: true }).tooltip("Hide this restore option without deleting the backup")))
         .child(div().flex_1())
         .when(Boolean(latest), el => el.child(link(t, "update-notes", "What changed", (_e, cx) => cx.open_url(latest.url ?? RELEASES), t.accent)))
         .when(Boolean(latest) && !busy, el => el.child(link(t, "update-later", "Later", (_e, cx) => { this.update.dismiss(latest.tag); cx.notify(); }, t.muted))));
@@ -1848,7 +1852,7 @@ export default class Revive extends View {
         .child(icon("check", 15, t.ansi2))
         .child(div().text_size(12).font_medium().text_color(t.foreground).child("Ready"))
         .child(div().truncate().text_size(11.5).text_color(t.muted)
-          .child([`${agents.length} agent${agents.length === 1 ? "" : "s"}`, ...shells].join("  ·  "))))
+          .child([`${agents.length} integration${agents.length === 1 ? "" : "s"}`, ...shells].join("  ·  "))))
         .child(messagesKey).child(refresh).child(this.updatePreferences(t));
     }
 
@@ -1949,8 +1953,12 @@ export default class Revive extends View {
     const rows = this.sessionRows();
     const mine = this.current();
     const nothing = !this.loading && !rows.length && !this.focus?.includes("/");
-    const latest = this.update?.available() ?? null;
-    const updateVisible = Boolean(latest || this.updateStarting || this.updateJob);
+    const job = this.updateJob;
+    const complete = job?.status === "complete";
+    const release = this.update?.available() ?? null;
+    const latest = complete && job.operation === "update" && job.tag === release?.tag ? null : release;
+    const showRestore = Boolean(job?.backup && job.rollbackVersion && !this.update.restoreHidden?.(job.backup));
+    const updateVisible = Boolean(latest || this.updateStarting || (job && (!complete || (this.page === "updates" && showRestore))));
     const back = cameBack(this.entries, { seen: shared(CAME_BACK_SEEN) });
     const reserved = (this.note ? NOTE_H : 0) + (updateVisible ? UPDATE_H : 0) + (back.list.length ? CAME_BACK_H : 0);
     const height = Math.min(listMaxH(reserved) ?? 400, Math.max(380, rows.length * 68 + 104), 540);
@@ -1970,7 +1978,7 @@ export default class Revive extends View {
       .w_full().bg(t.popover)
       .child(this.header(t))
       .when(back.list.length > 0, (el) => el.child(this.cameBackStrip(t, back)))
-      .when(updateVisible, (el) => el.child(this.updateStrip(t, latest)))
+      .when(updateVisible, (el) => el.child(this.updateStrip(t, latest, showRestore)))
       .child(divider(t))
       .child(h_flex().h(height).min_h(0)
         .when(rows.length > 0, el => el.child(this.picker(t, rows)).child(div().w(1).bg(t.border)))

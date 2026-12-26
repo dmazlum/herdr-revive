@@ -395,6 +395,19 @@ test("the dialog's list says which sessions nobody recorded Remember can record"
   assert.equal(droid.rememberable, undefined, "only Claude Code's");
 });
 
+test("switching focus keeps live agents without records across workspaces", POSIX_HARNESS, () => {
+  const w = world();
+  w.terminal({ argv: ["claude"], cwd: w.folder("api"), where: "API / main" });
+  w.terminal({ argv: ["codex"], cwd: w.folder("web"), where: "Web / main" });
+  w.terminal({ argv: ["zsh"], cwd: w.home });
+  for (const focus of ["t1", "t2"]) {
+    const { entries } = JSON.parse(w.run(["list", "--include-live", "--focus", focus]).stdout);
+    assert.deepEqual(entries.map(e => [e.where, e.live, e.rec]), [
+      ["API / main", "claude", null], ["Web / main", "codex", null],
+    ]);
+  }
+});
+
 test("the dialog's list shows an adopted session as remembered", POSIX_HARNESS, () => {
   const w = world();
   const work = w.folder("work");

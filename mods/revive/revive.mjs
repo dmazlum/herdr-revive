@@ -13,7 +13,7 @@
 //   revive.mjs check --shell PID  from the shell's rc file: print the commands that
 //                                 resume a session lost to a restart, or nothing
 //   revive.mjs failed             the resume printed by `check` gave up at once
-//   revive.mjs list [--focus T]   every remembered session, as JSON, for the dialog
+//   revive.mjs list [--focus T] [--include-live]   remembered sessions and optionally untracked agents
 //   revive.mjs recovery [resume|forget T KEY]  inspect or act on a dashboard row
 //   revive.mjs snapshot-{save,list,show,delete,prepare}
 //                                 save or reopen a named set of local sessions
@@ -1028,7 +1028,9 @@ async function list(args) {
   const procs = await inventoryProcesses(terminals, true);
   primeOwners(terminals);
   const since = (pid) => (pid ? procs.get(pid)?.since ?? null : null);
-  const entries = terminals.map((t) => describe(t, since(t.pid), focus, since(t.foreground?.pid), procs)).filter((e) => e.rec || e.address === focus);
+  const includeLive = args.includes("--include-live");
+  const entries = terminals.map((t) => describe(t, since(t.pid), focus, since(t.foreground?.pid), procs))
+    .filter((e) => e.rec || e.address === focus || (includeLive && e.live));
   const focused = focus && entries.find(e => e.address === focus);
   if (focused?.rec && !focused.unrecorded && !focused.native &&
       ["lost", "interrupted", "failed"].includes(focused.state) && canFork(focused.rec.agent)) {

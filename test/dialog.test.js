@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { register } from "node:module";
 import { test } from "node:test";
 import { find, labels, mount } from "./helpers/dialog.js";
+import { updater } from "../mods/revive/lib/update.js";
 
 register("./helpers/dialog-loader.js", import.meta.url);
 const { default: Revive } = await import("../mods/revive/main.js");
@@ -723,9 +724,44 @@ test("the update button launches the engine once, with the exact release tag", a
   assert.equal(ui.get("update-now").pointer, false);
 });
 
+test("Sessions hides the completed release but still offers the next one", () => {
+  const ui = mount(Revive, []);
+  let tag = "v0.24.0";
+  ui.view.update = { available: () => ({ tag }) };
+  ui.view.updateJob = { status: "complete", operation: "update", tag, message: "Install finished" };
+  assert.doesNotMatch(labels(ui.render()), /Install finished|Update now/);
+  tag = "v0.25.0";
+  assert.ok(ui.get("update-now").pointer);
+  assert.doesNotMatch(labels(ui.render()), /Install finished/);
+});
+
+test("hiding Restore survives reopening and only hides the chosen backup", () => {
+  const store = new Map();
+  const open = backup => {
+    const ui = mount(Revive, []);
+    ui.view.update = updater({ shared: k => store.get(k), setShared: (k, v) => store.set(k, v) });
+    ui.view.updateJob = { status: "complete", backup, rollbackVersion: "0.22.0", message: "Install finished" };
+    ui.click("update-auto");
+    return ui;
+  };
+  const ui = open("first");
+  ui.click("hide-restore");
+  assert.deepEqual(ui.host.calls, []);
+  for (const view of [ui, open("first")]) {
+    assert.doesNotMatch(labels(view.render()), /Install finished|Restore 0.22.0|Don’t show again/);
+  }
+  assert.ok(open("second").get("update-rollback").pointer);
+  const interrupted = open("first");
+  interrupted.view.updateJob.status = "interrupted";
+  assert.ok(interrupted.get("update-recover").pointer);
+  assert.equal(find(interrupted.render(), "update-rollback"), undefined);
+});
+
 test("previous-version restore is explicit and blocked from remote spaces", async () => {
   const ui = mount(Revive, []);
   ui.view.updateJob = { status: "complete", backup: "id", rollbackVersion: "0.20.1", message: "Installed" };
+  assert.equal(find(ui.render(), "update-rollback"), undefined);
+  ui.click("update-auto");
   ui.host.remote = "remote";
   assert.equal(ui.get("update-rollback").pointer, false);
   ui.host.remote = null;
@@ -758,8 +794,9 @@ test("auto-update waits for opt-in and a known idle engine; revocation before st
 
 test("rollback turns off automatic updates before launching", async () => {
   const ui = mount(Revive, []); let automatic = true;
-  ui.view.update = { available: () => null, autoEnabled: () => automatic, setAuto: value => { automatic = value; } };
+  ui.view.update = { available: () => null, releaseInfo: () => ({}), autoEnabled: () => automatic, setAuto: value => { automatic = value; } };
   ui.view.updateJob = { status: "complete", backup: "id", rollbackVersion: "0.20.1", message: "Installed" };
+  ui.click("update-auto");
   ui.click("update-rollback");
   assert.equal(automatic, false);
   await ui.settle({ status: "running" });
@@ -777,7 +814,7 @@ test("Pulse loads selected evidence before allowing a fork and keeps focus until
   assert.deepEqual(ui.host.actions, []);
   await ui.settle({ entries: [entry, other], setup: {} });
   assert.match(labels(ui.get("revive-scroll")), /Payments/);
-  assert.deepEqual(ui.host.calls, [["list", "--focus", "t2", "--worktree", "--setup"]]);
+  assert.deepEqual(ui.host.calls, [["list", "--include-live", "--focus", "t2", "--worktree", "--setup"]]);
   ui.click("fork-down");
   await ui.settle({ entries: [other] });
   assert.deepEqual(ui.host.actions, [
@@ -793,7 +830,7 @@ test("Pulse resolves rapid selections by terminal address and rechecks a changed
   ui.key("down");
   ui.key("3");
   await ui.settle({ entries: [b, entry, c], setup: {} }, { entries: [c, b, entry] });
-  assert.deepEqual(ui.host.calls.map(args => args[2]), ["t2", "t3"]);
+  assert.deepEqual(ui.host.calls.map(args => args[args.indexOf("--focus") + 1]), ["t2", "t3"]);
   assert.equal(ui.view.current().address, "t3");
   ui.key("t");
   await ui.settle({ entries: [{ ...c, rec: { ...rec, session: "different" } }] });
@@ -943,6 +980,12 @@ test("first launch without sessions keeps setup and navigation available until a
   await ui.settle({ entries: [entry] });
   assert.doesNotMatch(labels(ui.render()), /No sessions yet/);
   assert.ok(ui.get("session-t1"));
+});
+
+test("Ready counts configured integrations even with no sessions", () => {
+  const ui = mount(Revive, []);
+  ui.view.setup = { claude: true, codex: true, shell: { zsh: true } };
+  assert.match(labels(ui.render()), /Ready.*2 integrations.*zsh/);
 });
 
 test("an idle shell with incomplete setup offers Install and hides session actions", async () => {

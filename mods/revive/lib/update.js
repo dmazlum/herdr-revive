@@ -121,6 +121,9 @@ export function updater({ shared, setShared, fetch, now = () => Date.now(), chec
     /** "Later": quiet until the next release. */
     dismiss(tag) { save({ dismissed: tag }); },
 
+    restoreHidden(backup) { return shared(`revive.hiddenRestore.${backup}`) === true; },
+    hideRestore(backup) { setShared(`revive.hiddenRestore.${backup}`, true); },
+
     /** "Stop checking": for good, for every copy of the dialog. */
     stop() { save({ off: true, auto: false }); },
   };
