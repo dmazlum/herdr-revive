@@ -564,11 +564,11 @@ Not checked yet: a real reboot with a Muse session open.
   terminal before reserving a unique destination and using `git worktree add -b`.
   It records a possible launch before handing the command to the UI. The UI
   polls `worktree-status` for an independent Codex rollout with the original ID
-  as parent. The Codex command uses `--cd` and `--no-daemon` with existing fork
-  flags. After a standalone update, an OS-confirmed running binary from the same
-  installation under `$CODEX_HOME/packages/standalone/releases` (default
-  `~/.codex/packages/standalone/releases`) can satisfy the exact version
-  check. The usual launch requirements still apply. Reopening reconciles the journal with Git and the terminal inventory.
+  as parent. Revive checks `codex fork --help` for a session ID, `--cd` and
+  `--no-daemon` during preview and again during creation. After a standalone
+  update it can use an OS-confirmed running binary from the same installation
+  under `$CODEX_HOME/packages/standalone/releases` (default
+  `~/.codex/packages/standalone/releases`). The usual launch requirements still apply. Reopening reconciles the journal with Git and the terminal inventory.
   If the child has exited, a single saved Codex rollout matching the parent
   ID and destination can complete the request without opening another tab.
   The journal records the verified child ID
@@ -713,6 +713,6 @@ and its folder and reserve a ticket to prevent duplicate launches. See the
 
 ### Verifying a worktree fork
 
-Enable a build only after an isolated Herdr test confirms conversation recall,
+Enable a new agent only after an isolated Herdr test confirms conversation recall,
 a distinct child session, independent histories and the expected directory.
 See the [test procedure and results](docs/implementation.md#verifying-a-worktree-fork).

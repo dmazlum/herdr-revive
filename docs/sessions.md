@@ -121,13 +121,16 @@ may prevent verification. Check the folder and local session, then press
 
 ### Fork into Worktree
 
-**Fork into Worktree** requires a running session and is available for local
-Codex CLI **0.177.3** sessions with a recorded message. [The macOS test](implementation.md#verifying-a-worktree-fork)
-confirmed conversation recall, independent histories and the working directory
-in Herdr Core. If a standalone update changes the CLI on your PATH, Revive
-can still use the verified build when the operating system confirms it is
-running in the source terminal and belongs to the same installation.
-Other builds and agents, including Claude Code, remain disabled until verified.
+**Fork into Worktree** requires a running local Codex CLI session with a
+recorded message. Revive checks `codex fork --help` for a session ID,
+`--cd` and `--no-daemon`. Compatible CLI updates work without changing Revive.
+If a required option is missing, check the CLI on the app's PATH and press
+**R** after updating it.
+
+If a standalone update moves the PATH link, Revive can use the running
+executable when the operating system confirms it belongs to the same
+installation. The same capability checks apply. Other agents remain disabled
+until [verified in Herdr](implementation.md#verifying-a-worktree-fork).
 
 Press **W** to [preview the source branch and commit](../previews/fork-into-worktree.png), destination,
 and separate counts of staged, unstaged, and untracked changes. The proposed

@@ -171,7 +171,10 @@
 
 ## Verifying a worktree fork
 
-Tested on macOS 15.8.3 with zsh, Herdr Core 0.1.23 and Codex CLI 0.177.3.
+The original end-to-end test used macOS 15.8.3, zsh, Herdr Core 0.1.23 and
+Codex CLI 0.177.3. Revive checks the installed CLI's fork arguments at
+runtime. The preview was also verified with Codex CLI 0.180.0.
+
 In an isolated Core session, start Codex in a tracked subdirectory of a
 temporary repository. Give it a unique marker in conversation only. Keep it
 open. Run the worktree preview and creation commands and launch the returned

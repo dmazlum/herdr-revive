@@ -93,11 +93,27 @@ echo '801 800 Sat Oct 31 18:49:56 2020 codex'
   return { ...harness, session, live, cwd, publish, file, rollout, saved, save };
 }
 
+const forkHelp = `Usage: codex fork [OPTIONS] [SESSION_ID] [PROMPT]
+
+Options:
+  -C, --cd <DIR>
+      --no-daemon
+`;
+
+function installCodexStub(bin, help = forkHelp) {
+  writeFileSync(bin, `#!/bin/sh
+[ "$*" = "fork --help" ] || exit 1
+cat <<'HELP'
+${help}
+HELP
+`, { mode: 0o700 });
+}
+
 test("Core identifies a live daemon session for fork, recovery, snapshots and explicit Remember", POSIX_HARNESS, (t) => {
   const { root, cwd, session, inventory, file, git, run, cli } = nativeHarness(t);
   git(cwd, "init", "-q", "-b", "main");
   git(cwd, "-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "--allow-empty", "-qm", "initial");
-  writeFileSync(join(root, "codex"), "#!/bin/sh\nprintf 'codex-cli 0.177.3\\n'\n");
+  installCodexStub(join(root, "codex"));
   const before = readFileSync(file, "utf8");
   const [entry] = run("list", "--focus", "t1", "--worktree").entries;
   assert.equal(entry.native, true);
@@ -149,28 +165,60 @@ function standaloneHarness(t) {
   const install = version => {
     const dir = join(releases, version + "-aarch64-apple-darwin", "bin");
     mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, "codex"), `#!/bin/sh\necho codex-cli ${version}\n`, { mode: 0o700 });
+    installCodexStub(join(dir, "codex"));
     return dir;
   };
-  const sibling = join(install("0.177.3"), "codex");
-  const current = install("0.177.4");
+  const sibling = join(install("0.179.0"), "codex");
+  const current = install("0.180.0");
   env.PATH = current + delimiter + env.PATH;
   // Intercept only the engine's OS probes before it imports the builtins.
   // Production keeps its absolute lsof and /proc paths.
   nodeArgs.push("--import", new URL("./helpers/standalone-probes.js", import.meta.url).href);
   const preview = () => run("list", "--focus", "t1", "--worktree").entries[0].worktree;
-  return { ...harness, preview, sibling };
+  return { ...harness, preview, sibling, current: join(current, "codex") };
 }
 
 test("a worktree uses the verified standalone sibling only when the OS identifies it for the foreground PID", POSIX_HARNESS, (t) => {
-  const { env, preview, sibling, run } = standaloneHarness(t);
+  const { env, preview, sibling, current, run } = standaloneHarness(t);
   env.TEST_EXE = sibling + ".other";
-  assert.match(preview().reason, /verified with Codex 0.177.3/);
+  assert.equal(preview().bin, current);
   env.TEST_EXE = sibling;
   const approved = preview();
   assert.equal(approved.bin, sibling);
   const request = run("worktree-create", "t1", JSON.stringify(approved), "forked");
   assert.equal(request.argv[0], sibling);
+});
+
+test("worktree checks fork arguments without a version pin and rechecks before creating a branch", POSIX_HARNESS, (t) => {
+  const { current, preview, cli, git, cwd } = standaloneHarness(t);
+  const approved = preview();
+  assert.ok(approved.id);
+  assert.equal(approved.bin, current);
+  installCodexStub(current, forkHelp.replace("--no-daemon", "--no-daemon-extra  See --no-daemon"));
+  assert.match(preview().reason, /needs --no-daemon/);
+  const blocked = cli("worktree-create", "t1", JSON.stringify(approved), "blocked");
+  assert.notEqual(blocked.status, 0);
+  assert.match(blocked.stderr, /needs --no-daemon/);
+  assert.equal(git(cwd, "branch", "--list", "blocked"), "");
+  assert.equal(existsSync(approved.reservation), false);
+  installCodexStub(current, forkHelp.replace("--cd", "--cd-path"));
+  assert.match(preview().reason, /needs --cd/);
+  installCodexStub(current, forkHelp.replace("[SESSION_ID]", ""));
+  assert.match(preview().reason, /session ID/);
+  writeFileSync(current, "#!/bin/sh\nexit 1\n");
+  assert.match(preview().reason, /codex fork --help/);
+});
+
+test("worktree ignores a writable or foreign standalone sibling", POSIX_HARNESS, (t) => {
+  const { env, preview, sibling, current } = standaloneHarness(t);
+  env.TEST_EXE = sibling;
+  chmodSync(sibling, 0o722);
+  assert.equal(preview().bin, current);
+  const foreign = sibling.replace("aarch64", "x86_64");
+  mkdirSync(dirname(foreign), { recursive: true });
+  installCodexStub(foreign);
+  env.TEST_EXE = foreign;
+  assert.equal(preview().bin, current);
 });
 
 test("standalone lookup follows CODEX_HOME without bypassing launch requirements", POSIX_HARNESS, (t) => {
@@ -884,7 +932,7 @@ test("worktree fork revalidates the live source and keeps its new identity in sn
   const original = terminal("t1", sourceId, source, ["codex"]);
   const inventoryOf = (...rows) => writeFileSync(inventory, JSON.stringify(rows));
   inventoryOf(original);
-  writeFileSync(join(root, "codex"), "#!/bin/sh\nprintf 'codex-cli 0.177.3\\n'\n", { mode: 0o700 });
+  installCodexStub(join(root, "codex"));
   const preview = () => run("list", "--focus", "t1", "--worktree").entries[0].worktree;
   assert.match(preview().reason, /No recorded Codex conversation/);
   inventoryOf(terminal("t1", sourceId, source, ["claude"], "claude"));
