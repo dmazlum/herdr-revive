@@ -1367,7 +1367,7 @@ export default class Revive extends View {
     return h_flex().flex_none().items_center().gap(10).px(20).py(14)
       .child(icon("logo", 25, t.accent))
       .child(div().text_size(18).font_semibold().text_color(t.foreground).child("Revive"))
-      .child(div().font_family(MONO).text_size(11).text_color(t.muted).child("v" + VERSION))
+      .child(div().text_size(11).text_color(t.muted).child("v" + VERSION))
       .child(div().flex_1().min_w(0).ml(8).child(this.sessionSummary(t)))
       .when(!this.dashboard, row => row.child(h_flex().items_center().gap(8)
         .child(button(t, "recovery-open", "Recovery", (_e, cx) => this.showRecovery(cx),
@@ -1472,8 +1472,8 @@ export default class Revive extends View {
       : same ? "You’re up to date." : newer(tag, VERSION) ? "A newer release is available."
       : "Installed version is newer than the last known release.";
     const version = (label, value) => h_flex().items_center().gap(12)
-      .child(div().flex_1().text_size(13).text_color(t.muted).child(label))
-      .child(div().font_family(MONO).text_size(13).text_color(t.foreground).child(value));
+      .child(div().flex_1().text_size(12).text_color(t.muted).child(label))
+      .child(div().text_size(12).text_color(t.foreground).child(value));
     return v_flex().gap(16).flex_none()
       .child(h_flex().items_center()
         .child(div().flex_1().font_semibold().text_size(22).text_color(t.foreground).child("Updates"))
@@ -1484,8 +1484,9 @@ export default class Revive extends View {
         .when(!localSpace(), el => el.opacity(0.5)))
       .child(hint(t, localSpace() ? "Install stable releases automatically while Revive is open." : "Switch to a local space to change updates.", t.muted))
       .child(divider(t))
-      .child(version("Installed version", "v" + VERSION))
-      .child(version("Last known release", tag ? "v" + tag.replace(/^v/, "") : "—"))
+      .child(v_flex().gap(10)
+        .child(version("Installed version", "v" + VERSION))
+        .child(version("Last known release", tag ? "v" + tag.replace(/^v/, "") : "—")))
       .child(hint(t, info, failed ? t.ansi3 : t.muted))
       .child(h_flex().gap(14).items_center()
         .child(button(t, "updates-check", "Check for updates", (_e, cx) => this.checkRelease(cx),
@@ -1729,13 +1730,13 @@ export default class Revive extends View {
     const s = this.setup ?? {};
     const installed = Object.keys(AGENTS).filter((k) => s[k] !== null && s[k] !== undefined);
     const shown = installed.slice(0, 4);
-    return v_flex().items_center().gap(16).px(42).py(32)
+    return v_flex().flex_grow(1).flex_shrink(0).justify_center().items_center().gap(16).px(24).py(12)
       .child(div().size(52).rounded(16).bg(alpha(t.accent, "18")).border_1().border_color(alpha(t.accent, "30")).flex().items_center().justify_center()
         .child(icon("terminal", 24, t.accent)))
       .child(v_flex().items_center().gap(6)
         .child(div().text_size(16).font_semibold().text_color(t.foreground).child("No sessions yet"))
         .child(div().text_size(12.5).line_height(1.5).text_color(t.muted).text_center()
-          .child("Start an agent in a local terminal and send a message. Your sessions will appear here for recovery, snapshots and forks.")))
+          .child("Start an agent in a local terminal and send your first message to see the session here.")))
       .when(shown.length > 0, (el) => el.child(h_flex().gap(8).items_center().flex_wrap().justify_center()
         .children(shown.map((k) => h_flex().gap(6).items_center().h(26).px(9).rounded(13).bg(t.raised).border_1().border_color(t.border)
           .child(this.agentTile(t, k, 16)).child(div().text_size(11.5).text_color(t.muted).child(AGENTS[k].name))))

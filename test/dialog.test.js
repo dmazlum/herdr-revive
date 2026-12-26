@@ -925,3 +925,33 @@ test("a failed background refresh invalidates session actions until a successful
   assert.deepEqual(ui.host.actions, []);
   assert.ok(ui.get("fork-right").pointer);
 });
+
+test("first launch without sessions keeps setup and navigation available until an agent appears", async () => {
+  const ui = mount(Revive, []);
+  ui.view.loading = true;
+  ui.view.load(ui.cx, { setup: true });
+  assert.doesNotMatch(labels(ui.render()), /No sessions yet/);
+  await ui.settle({ entries: [], setup: { codex: true, shell: { zsh: true } } });
+  assert.match(labels(ui.get("revive-scroll")), /No sessions yet.*local terminal.*Codex/);
+  assert.equal(find(ui.render(), "session-picker"), undefined);
+  for (const key of ["up", "down", "1", "f", "enter"]) ui.key(key);
+  assert.deepEqual(ui.host.actions, []);
+  ui.click("update-auto");
+  assert.match(labels(ui.get("updates-scroll")), /Installed version.*Last known release/);
+  ui.key("escape");
+  assert.match(labels(ui.render()), /No sessions yet/);
+  ui.click("refresh");
+  await ui.settle({ entries: [entry] });
+  assert.doesNotMatch(labels(ui.render()), /No sessions yet/);
+  assert.ok(ui.get("session-t1"));
+});
+
+test("an idle shell with incomplete setup offers Install and hides session actions", async () => {
+  const ui = mount(Revive, []);
+  ui.view.load(ui.cx);
+  await ui.settle({ entries: [{ address: "t1" }], setup: { shell: { zsh: false } } });
+  assert.match(labels(ui.render()), /No sessions yet/);
+  assert.ok(ui.get("install").pointer);
+  assert.equal(find(ui.render(), "fork-right"), undefined);
+  assert.equal(find(ui.render(), "session-picker"), undefined);
+});
