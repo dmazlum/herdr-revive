@@ -53,13 +53,14 @@ running in the terminal.
 - **macOS** — Merge [keys.json](../keys.json) to bind `Cmd+Shift+R`.
 - **Linux and Windows** — Optionally add `"ctrl-shift-r": "mod.open:revive"` to bind `Ctrl+Shift+R`.
 
-Open Revive with the agent's terminal focused.
+Select a session in the left panel. Double-click a session or choose **Focus** to switch to its terminal.
 
 | Key | What it does |
 | --- | --- |
-| `F` / `D` / `T` | Fork the focused running or verified stopped session right / below / into a new tab |
+| `↑` / `↓` or `1`–`9` | Select a session without switching terminals |
+| `F` / `D` / `T` | Fork the selected running or verified stopped session right / below / into a new tab |
 | `W` | Preview a worktree fork or review a saved request when indicated |
-| `Enter` | Resume the focused terminal's session |
+| `Enter` | Resume the selected session |
 | `R` | Refresh home, Recovery, the snapshot list or snapshot details |
 | `M` | Open Reboot messages |
 | `S` | On Reboot messages, send the pre-reboot message (press twice) |
@@ -72,8 +73,8 @@ In the `doctor` output, look for `true` for your shell and agent. For agents,
 `false`, review the installer's messages and the configuration files below.
 
 Start a new agent session in a local Herdr terminal. Send a message, wait for
-a reply, then open Revive. Check the agent, session ID and folder in the focused
-terminal card. For sessions started before installation, see
+a reply, then open Revive. Check the agent, session ID and folder in the session
+details. For sessions started before installation, see
 [Remember an existing session](sessions.md#remember-an-existing-session).
 
 ## What `install` changes
@@ -167,14 +168,14 @@ PowerShell profiles. To skip integrations, pass one or more of `--no-codex`,
 ## Updates
 
 Herdr leaves updates for user-installed mods to you. While the Revive dialog
-is open, it checks GitHub's public releases API at most once a day. The request
+is open, it automatically checks GitHub's public releases API at most once a day. The request
 includes no token or session data. **What changed** opens the release notes.
 **Later** hides this release and **Stop checking** disables future checks.
 You can also set `CHECK = false` in `mods/revive/lib/update.js`, but replacing
 the folder during an update resets that edit.
 
 Choose **Update now** in a local Herdr space. Automatic updates are **off by
-default**. Use **Auto-update: Off** to explicitly allow future stable releases to
+default**. Open **Auto-update** to see the installed version and last known release, check for updates or read release notes. Use the **Automatic updates** switch to allow future stable releases to
 install while Revive is open in a local space. Turn it off again at any time; a
 started transaction is allowed to finish safely. Stop checking disables auto-update,
 and restoring or recovering a previous version also disables it. Failed automatic
