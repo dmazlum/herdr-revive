@@ -1,4 +1,4 @@
-// Tells the person when a newer Revive is out. At most once a day, while the
+// Tells the person when a newer Revive is out. Automatically at most once a day, while the
 // dialog is open, one GET to GitHub's public releases API: no token, nothing
 // about the person, their sessions or their folders. "Stop checking" turns it
 // off for good; CHECK = false turns it off before it ever asks.
@@ -53,6 +53,10 @@ export function updater({ shared, setShared, fetch, now = () => Date.now(), chec
   return {
     /** The release to offer, { tag, url }, or null. */
     available,
+    releaseInfo() {
+      const s = state();
+      return { tag: s.latest?.tag, disabled: !check || !!s.off, failed: !!s.failed };
+    },
     /** Automatic installs are strictly opt-in, persisted per repository. */
     autoEnabled: automatic,
     setAuto(enabled) {
@@ -76,12 +80,12 @@ export function updater({ shared, setShared, fetch, now = () => Date.now(), chec
      * try). A time in the future (a clock that was wrong) counts as long ago.
      * Never throws.
      */
-    async check() {
+    async check({ manual = false } = {}) {
       const s = state();
       const since = now() - (s.checked ?? 0);
-      if (!check || s.off || (since >= 0 && since < DAY)) return;
+      if (!check || s.off || (!manual && since >= 0 && since < DAY)) return;
       // A failed try is saved as if it were a day old less an hour: asked again in an hour.
-      const retry = () => save({ checked: now() - DAY + RETRY });
+      const retry = () => save({ checked: now() - DAY + RETRY, failed: true });
       try {
         // Nothing is saved before asking: Herdr may make a view and drop it at once, and a
         // request cut short with it (or by closing the dialog) must not count as asked.
@@ -93,10 +97,10 @@ export function updater({ shared, setShared, fetch, now = () => Date.now(), chec
         }), late]);
         if (!r.ok) return retry();
         const j = await r.json();
-        if (typeof j?.tag_name !== "string" || !/^v?\d+\.\d+\.\d+$/.test(j.tag_name)) return save({ checked: now() });
+        if (typeof j?.tag_name !== "string" || !/^v?\d+\.\d+\.\d+$/.test(j.tag_name)) return save({ checked: now(), failed: true });
         // Only a page of this repository's is opened from the dialog.
         const url = String(j.html_url ?? "");
-        save({ checked: now(), latest: { tag: j.tag_name, url: url.startsWith(`https://github.com/${REPO}/`) ? url : RELEASES } });
+        save({ checked: now(), failed: false, latest: { tag: j.tag_name, url: url.startsWith(`https://github.com/${REPO}/`) ? url : RELEASES } });
       } catch {
         // Offline, a network not up yet after a wake: try again in an hour.
         try { retry(); } catch { /* shared state gone: nothing to keep */ }

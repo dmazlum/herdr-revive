@@ -11,7 +11,7 @@ import { run, theme, focused, home, props, closeOverlay, notify, shared, setShar
 import * as base from "gpui-base";
 import * as herdr from "herdr";
 import { AGENTS, canFork, canRestore, command, shortId, ago, unresumable, needsCommand, cameBack } from "./lib/core.js";
-import { updater, VERSION, RELEASES } from "./lib/update.js";
+import { updater, VERSION, RELEASES, newer } from "./lib/update.js";
 import { engineRunner, nativeSessionNote, openWorktreeFork, recoveryBatch, runRecovery, restoreSnapshot, onWindows as runtimeWindows } from "./lib/runtime.js";
 
 /**
@@ -436,7 +436,11 @@ export default class Revive extends View {
   }
 
   selectSession(entry, cx) {
-    if (!entry || this.busy || !localSpace() || entry.address === this.focus) return;
+    if (!entry || this.busy || !localSpace()) return;
+    if (entry.address === this.focus) {
+      if (this.page === "updates") this.showSessions(cx);
+      return;
+    }
     this.focus = entry.address;
     this.loadedFocus = null;
     this.page = "sessions";
@@ -1287,6 +1291,10 @@ export default class Revive extends View {
       }
       return;
     }
+    if (this.page === "updates" && !this.dashboard && !this.snapshotView) {
+      if (k === "escape") { cx.stop_propagation(); this.showSessions(cx); }
+      return;
+    }
     if (k === "escape") {
       cx.stop_propagation();
       if (this.dashboard) this.backFromRecovery(cx);
@@ -1422,8 +1430,54 @@ export default class Revive extends View {
   updatePreferences(t) {
     const automatic = this.update?.autoEnabled?.() === true;
     return button(t, "update-auto", automatic ? "Auto-update: On" : "Auto-update: Off",
-      (_e, cx) => this.toggleAutomatic(cx), { small: true, icon: "download", disabled: !localSpace() })
-      .tooltip("Toggle automatic installation of stable releases while Revive is open.");
+      (_e, cx) => { this.page = "updates"; cx.notify(); }, { small: true, icon: "download", disabled: this.busy })
+      .tooltip("Version information and automatic updates");
+  }
+
+  showSessions(cx) {
+    this.page = "sessions";
+    this.handle.focus();
+    cx.notify();
+  }
+
+  checkRelease(cx) {
+    if (this.checkingRelease) return;
+    this.checkingRelease = true;
+    cx.notify();
+    cx.spawn(async ctx => {
+      try { await this.update.check({ manual: true }); }
+      finally { this.checkingRelease = false; ctx.notify(); }
+    });
+  }
+
+  updatesPanel(t) {
+    const { tag, disabled, failed } = this.update.releaseInfo();
+    const automatic = this.update.autoEnabled();
+    const same = tag && !newer(tag, VERSION) && !newer(VERSION, tag);
+    const info = disabled ? "Release checks are off." : this.checkingRelease ? "Checking for updates…"
+      : failed ? "Could not verify the latest release." : !tag ? "No release information yet."
+      : same ? "You’re up to date." : newer(tag, VERSION) ? "A newer release is available."
+      : "Installed version is newer than the last known release.";
+    const version = (label, value) => h_flex().items_center().gap(12)
+      .child(div().flex_1().text_size(13).text_color(t.muted).child(label))
+      .child(div().font_family(MONO).text_size(13).text_color(t.foreground).child(value));
+    return v_flex().gap(16).flex_none()
+      .child(h_flex().items_center()
+        .child(div().flex_1().font_semibold().text_size(22).text_color(t.foreground).child("Updates"))
+        .child(button(t, "updates-back", "Back", (_e, cx) => this.showSessions(cx), { icon: "back", hint: "Esc", small: true })))
+      .child(h_flex().items_center().gap(10)
+        .child(div().flex_1().text_size(13).text_color(t.foreground).child("Automatic updates"))
+        .child(toggle(t, "updates-switch", automatic, (_e, cx) => { if (localSpace()) this.toggleAutomatic(cx); }))
+        .when(!localSpace(), el => el.opacity(0.5)))
+      .child(hint(t, localSpace() ? "Install stable releases automatically while Revive is open." : "Switch to a local space to change updates.", t.muted))
+      .child(divider(t))
+      .child(version("Installed version", "v" + VERSION))
+      .child(version("Last known release", tag ? "v" + tag.replace(/^v/, "") : "—"))
+      .child(hint(t, info, failed ? t.ansi3 : t.muted))
+      .child(h_flex().gap(14).items_center()
+        .child(button(t, "updates-check", "Check for updates", (_e, cx) => this.checkRelease(cx),
+          { icon: "refresh", small: true, disabled: disabled || this.checkingRelease }))
+        .child(link(t, "updates-releases", "Release notes", (_e, cx) => cx.open_url(RELEASES), t.accent)));
   }
 
   startUpdate(cx, command, tag, automatic = false) {
@@ -1609,11 +1663,14 @@ export default class Revive extends View {
       .child(hint(t, why, t.muted));
   }
 
+  focusSession(entry) {
+    if (this.busy || !localSpace() || entry.address !== this.focus || !this.current()) return;
+    this.close();
+    run("pane.focus", { terminal: entry.address });
+  }
+
   focusButton(t, entry) {
-    return button(t, "focus-selected", "Focus", () => {
-      this.close();
-      run("pane.focus", { terminal: entry.address });
-    }, { icon: "terminal", kind: "ghost", small: true, disabled: this.busy || !localSpace() });
+    return button(t, "focus-selected", "Focus", () => this.focusSession(entry), { icon: "terminal", kind: "ghost", small: true, disabled: this.busy || !localSpace() });
   }
 
   picker(t, rows) {
@@ -1631,7 +1688,11 @@ export default class Revive extends View {
         .rounded(9).border_1().border_color(active ? alpha(t.accent, "52") : t.background)
         .bg(active ? alpha(t.accent, "22") : t.background)
         .when(selectable, el => el.cursor_pointer().hover(s => s.bg(active ? alpha(t.accent, "30") : t.hover)))
-        .tooltip(context).on_click((_e, cx) => this.selectSession(entry, cx))
+        .tooltip(context + " · Double-click to focus")
+        .on_click((e, cx) => {
+          if (e.click_count === 2 && this.focus === entry.address) this.focusSession(entry);
+          else this.selectSession(entry, cx);
+        })
         .child(this.agentTile(t, key, 32))
         .child(v_flex().flex_1().min_w(0).gap(3)
           .child(div().truncate().text_size(13).font_semibold().text_color(active ? t.accent : t.foreground).child(name))
@@ -1647,7 +1708,7 @@ export default class Revive extends View {
       .child(div().relative().flex_1().min_h(0).child(list)
         .child(Scrollbar.vertical("session-picker").absolute().inset_0()))
       .child(h_flex().px(10).py(6).items_center().gap(5)
-        .child(kbd(t, "↑")).child(kbd(t, "↓")).child(hint(t, "Select session", t.muted)));
+        .child(kbd(t, "↑")).child(kbd(t, "↓")).child(hint(t, "Select · Double-click to focus", t.muted)));
   }
 
   /** Nothing remembered anywhere and no agent in the focused terminal. */
@@ -1802,7 +1863,8 @@ export default class Revive extends View {
     const height = Math.min(listMaxH(reserved) ?? 400, Math.max(380, rows.length * 68 + 104), 540);
     const pending = this.loadedFocus !== this.focus;
     const details = v_flex().id("revive-scroll").size_full().overflow_y_scroll().p(22).gap(10);
-    if (nothing) details.child(this.emptyState(t));
+    if (this.page === "updates") details.child(this.updatesPanel(t));
+    else if (nothing) details.child(this.emptyState(t));
     else if (pending) details.child(this.emptyCard(t, this.note?.from === "list" ? "Refresh to retry" : "Checking session…", null));
     else {
       details.child(this.focusedCard(t));

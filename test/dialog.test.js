@@ -847,3 +847,37 @@ test("returning to the original row while a request is pending doesn't reuse old
   await ui.settle({ entries: [other, entry], setup: {} }, { entries: [entry, other] });
   assert.ok(ui.get("fork-right").pointer);
 });
+
+test("one click previews, double-click focuses the selected session without forking", async () => {
+  const other = { ...entry, address: "t2" };
+  const ui = mount(Revive, [entry, other]);
+  ui.click("session-t2");
+  assert.equal(ui.view.focus, "t2");
+  assert.deepEqual(ui.host.actions, []);
+  assert.ok(!ui.host.closed);
+  ui.get("session-t2").click({ click_count: 2 }, ui.cx);
+  assert.ok(ui.host.closed);
+  assert.deepEqual(ui.host.actions, [["pane.focus", { terminal: "t2" }]]);
+  await ui.settle({ entries: [entry, other] });
+});
+
+test("Updates displays version information without changing opt-in or launching actions", async () => {
+  const ui = mount(Revive, [entry]);
+  let auto = true;
+  ui.view.update = {
+    available: () => null, autoEnabled: () => auto, setAuto: value => { auto = value; },
+    releaseInfo: () => ({ tag: "v0.1.0" }),
+  };
+  ui.click("update-auto");
+  assert.match(labels(ui.render()), /Installed version.*Last known release.*v0.1.0/);
+  assert.equal(auto, true);
+  ui.key("f");
+  assert.deepEqual(ui.host.actions, []);
+  ui.click("updates-switch");
+  assert.equal(auto, false);
+  ui.key("escape");
+  assert.equal(ui.view.page, "sessions");
+  assert.ok(!ui.host.closed);
+  await ui.settle();
+  assert.deepEqual(ui.host.calls, []);
+});

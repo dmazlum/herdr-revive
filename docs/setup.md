@@ -53,7 +53,7 @@ running in the terminal.
 - **macOS** — Merge [keys.json](../keys.json) to bind `Cmd+Shift+R`.
 - **Linux and Windows** — Optionally add `"ctrl-shift-r": "mod.open:revive"` to bind `Ctrl+Shift+R`.
 
-Select a session in the left panel. Choose **Focus** to switch to its terminal.
+Select a session in the left panel. Double-click a session or choose **Focus** to switch to its terminal.
 
 | Key | What it does |
 | --- | --- |
@@ -168,14 +168,14 @@ PowerShell profiles. To skip integrations, pass one or more of `--no-codex`,
 ## Updates
 
 Herdr leaves updates for user-installed mods to you. While the Revive dialog
-is open, it checks GitHub's public releases API at most once a day. The request
+is open, it automatically checks GitHub's public releases API at most once a day. The request
 includes no token or session data. **What changed** opens the release notes.
 **Later** hides this release and **Stop checking** disables future checks.
 You can also set `CHECK = false` in `mods/revive/lib/update.js`, but replacing
 the folder during an update resets that edit.
 
 Choose **Update now** in a local Herdr space. Automatic updates are **off by
-default**. Use **Auto-update: Off** to explicitly allow future stable releases to
+default**. Open **Auto-update** to see the installed version and last known release, check for updates or read release notes. Use the **Automatic updates** switch to allow future stable releases to
 install while Revive is open in a local space. Turn it off again at any time; a
 started transaction is allowed to finish safely. Stop checking disables auto-update,
 and restoring or recovering a previous version also disables it. Failed automatic

@@ -208,3 +208,17 @@ test("CLI rollback or automatic restoration disables auto-update once per operat
   u.observeJob({ id: "failed-auto", operation: "update", status: "failed", rolledBack: true });
   assert.equal(u.autoEnabled(), false);
 });
+
+test("manual release checks refresh the cache while respecting Stop checking", async () => {
+  const { u, calls } = fake();
+  await u.check();
+  u.dismiss("v0.6.0");
+  assert.equal(u.available(), null);
+  assert.equal(u.releaseInfo().tag, "v0.6.0");
+  await u.check({ manual: true });
+  assert.equal(calls.length, 2);
+  u.stop();
+  await u.check({ manual: true });
+  assert.equal(calls.length, 2);
+  assert.equal(u.releaseInfo().disabled, true);
+});

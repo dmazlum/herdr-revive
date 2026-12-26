@@ -65,7 +65,7 @@ Worktree forks have [additional requirements](docs/sessions.md#fork-into-worktre
 
 ## Keyboard shortcuts
 
-Select a session on the left to review its details. Choose **Focus** to switch to its terminal.
+Select a session on the left to review its details. Double-click a session or choose **Focus** to switch to its terminal.
 
 | Key | Action |
 | --- | --- |
